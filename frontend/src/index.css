@@ -1,0 +1,4 @@
+@import "tailwindcss";
+body{@apply bg-slate-50 text-slate-900}
+input,select{@apply border border-slate-300 rounded px-3 py-2 bg-white w-full}
+button{@apply bg-[#0b1f44] text-white rounded px-3 py-2 cursor-pointer}

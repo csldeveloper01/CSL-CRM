@@ -1,0 +1,27 @@
+# CSL CRM
+Run locally: `cp .env.example .env`, edit it, `docker compose up --build db app`, open http://localhost:8000.
+Management sign-in: `/admin`. Employee sign-in: `/employees`. Each path accepts only its matching account role; signing in at `/` redirects to the matching path.
+Employees submit call logs, projects, and payments. Management can view activity, import and assign leads, and review project/payment submissions without submitting employee records.
+Management can download a date-filtered `.xlsx` report from the dashboard with summary, employee performance, leads, calls, projects, project milestones, payments, and admissions sheets.
+The login page includes signup for employee accounts. New employee accounts remain pending until management approves or denies them from the dashboard; pending and denied accounts cannot sign in or access CRM pages. Denied requests are removed from the approval queue.
+Employee login, logout, and repeated sign-in sessions are recorded separately. The CRM sends an attendance heartbeat every 30 seconds; when a browser closes, it attempts to log out immediately, and a missed heartbeat is reported as an estimated logout after two minutes. An open break is closed at logout. Management can monitor employee session, break, elapsed, and working-time totals for the selected dates on the dashboard; the Excel report includes `Attendance Summary` and `Attendance Sessions` sheets. Management dashboards also show a call alert when an employee is below 100 calls today.
+Every open CRM page reloads daily at midnight Asia/Kolkata to refresh its data. If a form has unsaved changes, the user is asked before reloading; declining retries after 15 minutes. A scheduled reload preserves an employee's active attendance session.
+The Calendar sidebar lets management assign timed shifts to one or more employees; employees see only their own scheduled shifts. Shift times are displayed in India Standard Time.
+Projects have separate review and delivery statuses. Management assigns the employee who converted the lead, the developer, and the content writer. The team updates delivery through Converted, Started, Content Writing, Development, Testing, Final Demonstration, Completed, or On Hold. Management is notified when work starts and when the assigned developer adds the GitHub repository URL after pushing.
+Each project value is divided into four equal milestones: Advance, Paperwork, 50% Code, and Final Demonstration. Employees submit the matching amount with payment evidence; management verifies it before the milestone is marked received.
+The management Payments page lists every milestone for every project, including payments not yet submitted, with the assigned team, employee who submitted it, and current milestone/payment status. Management can export the complete milestone ledger separately from submitted payment records.
+Employees can update lead status and schedule follow-ups directly from Leads. Choosing Converted opens the existing project submission flow; the lead is marked Converted only after management approves its project. Employees can also add referred friends as leads. A ₹500 referral bonus is recorded for the referring employee when management approves the referred student's project; bonus details are visible only to management in the Leads ledger and Excel report.
+The Admissions sidebar is separate from project leads and revenue. Management imports an `.xlsx` with school name, student name, phone, city, and preferred college; records are balanced across approved employees. Employees update assigned student stages, follow-up dates, and notes. Management tracks assigned college, total fee, fee received, and balance, with a school filter. Admissions can be searched and exported as CSV.
+Payment submissions require a JPEG, PNG, or WebP screenshot (up to 8 MB). Screenshots are stored in the persistent Docker `evidence` volume and can be viewed by the submitter or management.
+Management controls each employee's daily call target from the dashboard; targets default to 100 and only management can change them.
+Management can import lead/contact records from one `.xlsx` workbook with `name`, `phone` (or `number`), and `college` columns; `email` (or `mail ID`) and `department` are also saved when provided. New records are distributed round-robin among active employees, starting with the employee with the fewest current leads; management can reassign leads afterward. The Leads admin page shows each employee's assigned-lead count and can filter the list by employee. Employees can submit a lead as a project after conversion.
+Admin password recovery uses a one-time link that expires after 30 minutes. Configure Gmail SMTP with a Gmail App Password in the local `.env` (`SMTP_PASSWORD`); do not use or share the regular Gmail password. Set `APP_BASE_URL` to the app's public URL when deployed.
+Management usernames: 5crore, raagul. Other seeded accounts use SEED_PASSWORD initially; 5crore uses its separately changed password.
+
+Deploy: point the DNS A record for crm.creatorspacelab.org.in to your server, open ports 80/443, run `docker compose up -d --build`.
+
+Demo leads are disabled by default (`SEED_DEMO=0`). Set `SEED_DEMO=1` only when you explicitly want sample records. Back up the database with `pg_dump`.
+
+Before real use: give each person their own password (there is no change-password screen yet).
+
+Not built yet: full user management (deactivate/reactivate accounts), imported call logs and matching, fraud exception screen, and audit log viewer.
