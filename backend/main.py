@@ -53,8 +53,12 @@ def phone(s):
 @app.exception_handler(DataError)
 def bad(req,e): return JSONResponse({"detail":"Duplicate or invalid value (phone, project or transaction reference)"},409)
 
-@app.on_event("startup")
-def seed():
+@app.get("/api/health")
+def health():
+    return {"status":"ok"}
+
+def run_legacy_database_setup():
+    """Explicitly run the legacy schema updates and optional seed logic."""
     with db.begin() as c:
         q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS email text")
         q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0")
