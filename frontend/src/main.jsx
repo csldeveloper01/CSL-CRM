@@ -1,11 +1,14 @@
 import {useState,useEffect} from 'react'
 import {createRoot} from 'react-dom/client'
+import {BrowserRouter,Navigate,Route,Routes,useLocation,useNavigate} from 'react-router-dom'
 import {BarChart,Bar,XAxis,YAxis,Tooltip,ResponsiveContainer} from 'recharts'
 import './index.css'
 const me=()=>JSON.parse(sessionStorage.getItem('u')||'null')
+const API_BASE_URL=(import.meta.env.VITE_API_BASE_URL||'').replace(/\/+$/,'')
+const apiUrl=path=>`${API_BASE_URL}/api/${path.replace(/^\/+/,'')}`
 async function api(path,body,method){
   const file=body instanceof FormData
-  const r=await fetch('/api/'+path,{method:method||(body?'POST':'GET'),headers:{Authorization:'Bearer '+(me()?.token||''),...(body&&!file&&{'Content-Type':'application/json'})},body:file?body:body&&JSON.stringify(body)})
+  const r=await fetch(apiUrl(path),{method:method||(body?'POST':'GET'),headers:{Authorization:'Bearer '+(me()?.token||''),...(body&&!file&&{'Content-Type':'application/json'})},body:file?body:body&&JSON.stringify(body)})
   const d=await r.json().catch(()=>({}))
   if(r.status===401&&path!=='login'){sessionStorage.clear();location.reload()}
   if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Check the values entered')
@@ -86,7 +89,7 @@ function Records({kind,boss}){
   }
   const openScreenshot=async id=>{
     try{
-      const r=await fetch(`/api/payments/${id}/screenshot`,{headers:{Authorization:'Bearer '+(me()?.token||'')}})
+      const r=await fetch(apiUrl(`payments/${id}/screenshot`),{headers:{Authorization:'Bearer '+(me()?.token||'')}})
       if(!r.ok){const d=await r.json().catch(()=>({}));throw Error(d.detail||'Could not load screenshot')}
       setScreenshot(URL.createObjectURL(await r.blob()))
     }catch(e){setMsg(e.message)}
@@ -469,7 +472,7 @@ function Dashboard({boss}){
   const downloadReport=async()=>{
     setReportMsg('')
     try{
-      const response=await fetch(`/api/reports/management.xlsx?start=${range[0]}&end=${range[1]}`,{headers:{Authorization:'Bearer '+(me()?.token||'')}})
+      const response=await fetch(apiUrl(`reports/management.xlsx?start=${range[0]}&end=${range[1]}`),{headers:{Authorization:'Bearer '+(me()?.token||'')}})
       if(!response.ok){const result=await response.json().catch(()=>({}));throw Error(result.detail||'Could not download report')}
       const url=URL.createObjectURL(await response.blob())
       const link=document.createElement('a')
@@ -645,6 +648,7 @@ function ShiftCalendar({boss}){
 }
 
 function App(){
+  const location=useLocation(),navigate=useNavigate()
   const queryResetToken=new URLSearchParams(location.search).get('reset_token')||''
   const route=location.pathname.replace(/\/+$/,'')||'/'
   const requiredRole=route==='/admin'?'management':route==='/employees'?'employee':null
@@ -673,7 +677,7 @@ function App(){
      return
     }
     sessionStorage.setItem('attendance_daily_refresh','1')
-    location.reload()
+    window.location.reload()
    }
    timer=setTimeout(refresh,Math.max(0,nextKolkataMidnight()-Date.now()))
    return ()=>{
@@ -717,7 +721,7 @@ function App(){
    const closeSession=()=>{
     if(sessionStorage.getItem('attendance_daily_refresh')==='1')return
     sessionStorage.setItem('attendance_reopen_required','1')
-    fetch('/api/attendance/logout',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    fetch(apiUrl('attendance/logout'),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
      body:JSON.stringify({session_id:attendanceSessionId,reason:'CRM closed'}),keepalive:true})
      .catch(error=>console.error('Could not submit automatic attendance logout.',error))
    }
@@ -738,7 +742,7 @@ function App(){
       if(values.password!==values.confirm_password)throw Error('Passwords do not match')
       await api('password/reset',{token:resetToken,password:values.password})
       form.reset()
-      window.history.replaceState({},'',window.location.pathname)
+      navigate(location.pathname,{replace:true})
       setResetToken('');setAuthMode('login');setNotice('Password reset. Sign in with your new password.');return
      }
      if(authMode==='signup'){
@@ -750,7 +754,7 @@ function App(){
      form.reset()
      sessionStorage.removeItem('attendance_reopen_required')
      sessionStorage.setItem('u',JSON.stringify(loggedIn))
-     location.assign(requiredRole?route:loggedIn.role==='management'?'/admin':'/employees')
+     navigate(requiredRole?route:loggedIn.role==='management'?'/admin':'/employees',{replace:true})
     }catch(x){setErr(x.message)}
    }}>
     <img src="/company-logo.jpeg" alt="Creator Space Lab" className="mx-auto h-32 w-auto object-contain"/>
@@ -790,9 +794,18 @@ function App(){
        if(!attendanceSessionId)throw Error('Attendance tracking is still starting. Try again in a moment.')
        await api('attendance/logout',{session_id:attendanceSessionId,reason:'Sign out'})
       }
-      sessionStorage.clear();location.reload()
+      sessionStorage.clear();window.location.reload()
      }catch(error){setAttendanceError(error.message)}
     }}>Sign out</button></nav>
    <main className="flex-1 min-w-0 p-4 space-y-4"><h1 className="text-xl font-semibold">{tab==='dashboard'?(boss?'Management dashboard':'Employee dashboard'):label(tab)} · {u.name}</h1>{tab==='dashboard'?<Dashboard boss={boss}/>:tab==='calendar'?<ShiftCalendar boss={boss}/>:tab==='admissions'?<Admissions boss={boss}/>:tab==='projects'?<Projects boss={boss}/>:<Records key={tab} kind={tab} boss={boss}/>}</main></div>
 }
-createRoot(document.getElementById('root')).render(<App/>)
+createRoot(document.getElementById('root')).render(
+ <BrowserRouter>
+  <Routes>
+   <Route path="/" element={<App/>}/>
+   <Route path="/admin" element={<App/>}/>
+   <Route path="/employees" element={<App/>}/>
+   <Route path="*" element={<Navigate to="/" replace/>}/>
+  </Routes>
+ </BrowserRouter>
+)

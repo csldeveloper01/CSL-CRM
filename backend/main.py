@@ -10,6 +10,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl import Workbook
 from fastapi import FastAPI,Depends,HTTPException,UploadFile,Header,File,Form
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse,FileResponse,StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel,Field
@@ -31,6 +32,10 @@ ADMIN_RESET_EMAIL=os.getenv("ADMIN_RESET_EMAIL","").strip().lower()
 APP_BASE_URL=os.getenv("APP_BASE_URL","http://127.0.0.1:8000").rstrip("/")
 logger=logging.getLogger(__name__)
 app=FastAPI()
+CORS_ORIGINS=[origin.strip().rstrip("/") for origin in os.getenv("CORS_ORIGINS","").split(",") if origin.strip()]
+if CORS_ORIGINS:
+    app.add_middleware(CORSMiddleware,allow_origins=CORS_ORIGINS,allow_methods=["*"],
+                       allow_headers=["Authorization","Content-Type"])
 
 def q(c,sql,**p):
     r=c.execute(text(sql),p)

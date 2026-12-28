@@ -20,6 +20,8 @@ Management usernames: 5crore, raagul. Other seeded accounts use SEED_PASSWORD in
 
 Deploy: point the DNS A record for crm.creatorspacelab.org.in to your server, open ports 80/443, run `docker compose up -d --build`.
 
+Vercel frontend: set the project root to `frontend`, build with `npm run build`, and publish `dist`. Set `VITE_API_BASE_URL` to the public backend origin (scheme and host only; do not add `/api`). Configure the backend's `CORS_ORIGINS` environment variable with the exact Vercel frontend origin, then redeploy the backend; separate Vercel preview domains must also be allowlisted if used. The frontend keeps using same-origin `/api` requests when `VITE_API_BASE_URL` is unset, as in the Docker deployment.
+
 Demo leads are disabled by default (`SEED_DEMO=0`). Set `SEED_DEMO=1` only when you explicitly want sample records. Back up the database with `pg_dump`.
 
 Before real use: give each person their own password (there is no change-password screen yet).

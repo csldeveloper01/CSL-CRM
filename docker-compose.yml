@@ -19,6 +19,7 @@ services:
       SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
       SMTP_FROM: "${SMTP_FROM:-}"
       APP_BASE_URL: "${APP_BASE_URL:-http://127.0.0.1:8000}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
     ports: ["127.0.0.1:8000:8000"]
     volumes: ["evidence:/app/evidence"]
     depends_on: {db: {condition: service_healthy}}
