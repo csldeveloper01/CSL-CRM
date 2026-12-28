@@ -1,5 +1,5 @@
 CREATE TABLE users(id serial PRIMARY KEY,name text NOT NULL,username text UNIQUE NOT NULL,password text NOT NULL,
- role text NOT NULL CHECK(role IN('management','employee')),daily_target int DEFAULT 100,email text,token_version int NOT NULL DEFAULT 0,
+ role text NOT NULL CHECK(role IN('management','employee')),designation text,daily_target int DEFAULT 100,email text,token_version int NOT NULL DEFAULT 0,
  active bool DEFAULT true,approval_status text NOT NULL DEFAULT 'approved' CHECK(approval_status IN('pending','approved','denied')),
  created_at timestamptz DEFAULT now());
 CREATE TABLE leads(id serial PRIMARY KEY,name text NOT NULL,phone varchar(10) UNIQUE NOT NULL,email text,college text,department text,academic_year text,
@@ -26,6 +26,10 @@ CREATE TABLE payments(id serial PRIMARY KEY,project_id int NOT NULL REFERENCES p
 CREATE UNIQUE INDEX ON payments(lower(reference)) WHERE status<>'Rejected' AND reference<>'';
 CREATE UNIQUE INDEX payments_milestone_active_idx ON payments(milestone_id) WHERE milestone_id IS NOT NULL AND status IN('Pending','Verified');
 CREATE TABLE audit_logs(id serial PRIMARY KEY,user_id int REFERENCES users,action text,old jsonb,new jsonb,at timestamptz DEFAULT now());
+CREATE TABLE employee_feedback(id serial PRIMARY KEY,employee_id int NOT NULL REFERENCES users,
+ manager_id int NOT NULL REFERENCES users,message text NOT NULL CHECK(length(trim(message)) BETWEEN 1 AND 2000),
+ created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX employee_feedback_employee_created_idx ON employee_feedback(employee_id,created_at DESC);
 CREATE TABLE notifications(id serial PRIMARY KEY,recipient_id int NOT NULL REFERENCES users,
  project_id int REFERENCES projects ON DELETE CASCADE,message text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),read_at timestamptz);
 CREATE INDEX notifications_unread_idx ON notifications(recipient_id,created_at) WHERE read_at IS NULL;

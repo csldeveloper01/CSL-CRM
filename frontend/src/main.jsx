@@ -424,8 +424,8 @@ function Projects({boss}){
 
 function Dashboard({boss}){
   const iso=d=>d.toLocaleDateString('en-CA'),today=iso(new Date())
-  const [range,setRange]=useState([today,today]),[data,setData]=useState(),[employees,setEmployees]=useState([]),[pendingUsers,setPendingUsers]=useState([]),[projectNotifications,setProjectNotifications]=useState([]),[attendanceReport,setAttendanceReport]=useState(),[attendanceMsg,setAttendanceMsg]=useState(''),[notificationMsg,setNotificationMsg]=useState(''),[targetMsg,setTargetMsg]=useState(''),[approvalMsg,setApprovalMsg]=useState(''),[reportMsg,setReportMsg]=useState('')
-  const [accounts,setAccounts]=useState([]),[accountEdits,setAccountEdits]=useState({}),[accountMsg,setAccountMsg]=useState('')
+  const [range,setRange]=useState([today,today]),[data,setData]=useState(),[projectNotifications,setProjectNotifications]=useState([]),[attendanceReport,setAttendanceReport]=useState(),[attendanceMsg,setAttendanceMsg]=useState(''),[notificationMsg,setNotificationMsg]=useState(''),[reportMsg,setReportMsg]=useState('')
+  const [employeeFeedback,setEmployeeFeedback]=useState([]),[feedbackMsg,setFeedbackMsg]=useState('')
   useEffect(()=>{
     let active=true
     const refresh=()=>{
@@ -437,58 +437,8 @@ function Dashboard({boss}){
     const timer=setInterval(refresh,30000)
     return ()=>{active=false;clearInterval(timer)}
   },[range,boss])
-  const loadAccounts=async()=>{
-    const users=await api('users')
-    setAccounts(users)
-    setEmployees(users.filter(user=>user.role==='employee'))
-    setAccountEdits(Object.fromEntries(users.map(user=>[user.id,{name:user.name,role:user.role}])))
-  }
-  useEffect(()=>{if(boss){loadAccounts().catch(error=>setAccountMsg(error.message));api('users/pending').then(setPendingUsers)}},[boss])
+  useEffect(()=>{if(!boss)api('employee/feedback').then(setEmployeeFeedback).catch(error=>setFeedbackMsg(error.message))},[boss])
   const back=n=>{const d=new Date();d.setDate(d.getDate()-n);return iso(d)}
-  const saveTarget=async employee=>{
-    setTargetMsg('')
-    try{
-      const updated=await api(`users/${employee.id}/target`,{daily_target:Number(employee.daily_target)},'PATCH')
-      setEmployees(current=>current.map(e=>e.id===updated.id?{...e,daily_target:updated.daily_target}:e))
-      setData(await api(`dashboard?start=${range[0]}&end=${range[1]}`))
-      setTargetMsg(`${updated.name}'s daily target updated.`)
-    }catch(e){setTargetMsg(e.message)}
-  }
-  const approveUser=async employee=>{
-    setApprovalMsg('')
-    try{
-      await api(`users/${employee.id}/approve`,{})
-      setPendingUsers(current=>current.filter(user=>user.id!==employee.id))
-      await loadAccounts()
-      setApprovalMsg(`${employee.name}'s account is approved.`)
-    }catch(e){setApprovalMsg(e.message)}
-  }
-  const denyUser=async employee=>{
-    setApprovalMsg('')
-    try{
-      const denied=await api(`users/${employee.id}/deny`,{})
-      setPendingUsers(current=>current.filter(user=>user.id!==denied.id))
-      setApprovalMsg(`${employee.name}'s request was denied and removed from the approval queue.`)
-    }catch(e){setApprovalMsg(e.message)}
-  }
-  const saveAccount=async account=>{
-    setAccountMsg('')
-    const edit=accountEdits[account.id]||{name:account.name,role:account.role}
-    if(edit.role!==account.role){
-      const change=edit.role==='management'?'grant Management access to':'remove Management access from'
-      if(!window.confirm(`This will ${change} ${account.username}. Continue?`))return
-    }
-    try{
-      const updated=await api(`users/${account.id}`,{name:edit.name,role:edit.role},'PATCH')
-      setAccounts(current=>current.map(user=>user.id===updated.id?updated:user))
-      setAccountEdits(current=>({...current,[updated.id]:{name:updated.name,role:updated.role}}))
-      setEmployees(current=>{
-        const remaining=current.filter(user=>user.id!==updated.id)
-        return updated.role==='employee'?[...remaining,{...current.find(user=>user.id===updated.id),...updated}].sort((a,b)=>a.id-b.id):remaining
-      })
-      setAccountMsg(`${updated.username} account updated.`)
-    }catch(error){setAccountMsg(error.message)}
-  }
   const markNotificationRead=async notification=>{
     setNotificationMsg('')
     try{await api(`notifications/${notification.id}/read`,{});setProjectNotifications(current=>current.filter(item=>item.id!==notification.id))}
@@ -522,42 +472,14 @@ function Dashboard({boss}){
     <h2 className="text-2xl font-semibold">{boss?'Team overview':'My performance'}</h2>
     <p className="mt-1 text-sm text-slate-200">{boss?'Monitor team activity, targets, and results.':'Track your calls, follow-ups, and project results.'}</p>
    </header>
-   {boss&&<section className="rounded border border-slate-200 bg-white p-4">
-    <h2 className="mb-3 font-semibold">Employee account requests</h2>
-    {pendingUsers.length===0?<p className="text-sm text-slate-600">No account requests.</p>:<div className="space-y-2">{pendingUsers.map(employee=><div key={employee.id} className="flex flex-wrap items-center gap-2">
-     <span className="min-w-32 text-sm">{employee.name} · {employee.username} · Waiting</span>
-     <button type="button" onClick={()=>approveUser(employee)}>Approve</button>
-     <button type="button" onClick={()=>denyUser(employee)}>Deny</button>
-    </div>)}</div>}
-    <p role="status" className="mt-2 text-sm">{approvalMsg}</p>
-   </section>}
-   {boss&&<section className="rounded border border-slate-200 bg-white p-4">
-    <h2 className="mb-3 font-semibold">Manage account names and roles</h2>
-    {accounts.length===0?<p className="text-sm text-slate-600">No active accounts.</p>:<div className="space-y-2">{accounts.map(account=>{
-     const edit=accountEdits[account.id]||{name:account.name,role:account.role}
-     return <form key={account.id} className="flex flex-wrap items-center gap-2" onSubmit={event=>{event.preventDefault();saveAccount(account)}}>
-      <span className="min-w-32 text-sm">{account.username}</span>
-      <input aria-label={`${account.username} name`} className="!w-48" value={edit.name} minLength="2" maxLength="120" required
-       onChange={event=>setAccountEdits(current=>({...current,[account.id]:{...edit,name:event.target.value}}))}/>
-      <select aria-label={`${account.username} role`} value={edit.role}
-       onChange={event=>setAccountEdits(current=>({...current,[account.id]:{...edit,role:event.target.value}}))}>
-       <option value="management">Management</option><option value="employee">Employee</option>
-      </select>
-      <button type="submit" disabled={edit.name===account.name&&edit.role===account.role}>Save</button>
-     </form>
-    })}</div>}
-    <p role="status" className="mt-2 text-sm">{accountMsg}</p>
-   </section>}
-   {boss&&<section className="rounded border border-slate-200 bg-white p-4">
-    <h2 className="mb-3 font-semibold">Employee daily call targets (admin only)</h2>
-    <div className="space-y-2">{employees.map(employee=><div key={employee.id} className="flex items-center gap-2">
-     <span className="min-w-32 text-sm">{employee.name}</span>
-     <input aria-label={`${employee.name} daily call target`} className="!w-28" type="number" min="1" max="1000" step="1" value={employee.daily_target}
-      onChange={e=>setEmployees(current=>current.map(item=>item.id===employee.id?{...item,daily_target:e.target.value}:item))}/>
-     <span className="text-sm">calls/day</span><button type="button" onClick={()=>saveTarget(employee)}>Save</button>
-    </div>)}</div>
-    <p role="status" className="mt-2 text-sm">{targetMsg}</p>
-   </section>}
+    {!boss&&<section className="rounded border border-slate-200 bg-white p-4">
+     <h2 className="mb-3 font-semibold">Management feedback</h2>
+     {feedbackMsg&&<p role="alert" className="mb-2 text-sm text-red-700">{feedbackMsg}</p>}
+     {employeeFeedback.length===0?<p className="text-sm text-slate-600">No feedback yet.</p>:<div className="space-y-3">{employeeFeedback.map(item=><article key={item.id} className="border-t border-slate-200 pt-3">
+      <p className="whitespace-pre-wrap">{item.message}</p>
+      <p className="mt-1 text-xs text-slate-500">{item.manager_name} · {attendanceTime(item.created_at)}</p>
+     </article>)}</div>}
+    </section>}
    {boss&&data.notifications?.length>0&&<div className="rounded border border-amber-300 bg-amber-50 p-3 text-amber-900">
     <div className="font-semibold">Today's call alerts</div>
     {data.notifications.map(n=><div key={n.employee} className="mt-1 text-sm">{n.message}</div>)}
@@ -607,6 +529,130 @@ function Dashboard({boss}){
       <div className="mt-3 h-3 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-[#c9a227]" style={{width:`${myProgress}%`}}/></div>
       <p className="mt-2 text-sm text-slate-600">{Number(myStats.call_target_pct||0)}% of target for the selected dates</p>
      </section>}
+  </div>
+}
+
+function EmployeeManagement(){
+  const [accounts,setAccounts]=useState([]),[pendingUsers,setPendingUsers]=useState([]),[accountEdits,setAccountEdits]=useState({}),[pendingEdits,setPendingEdits]=useState({})
+  const [loading,setLoading]=useState(true),[message,setMessage]=useState(''),[feedbackEmployeeId,setFeedbackEmployeeId]=useState(null),[feedbackItems,setFeedbackItems]=useState([]),[feedbackDraft,setFeedbackDraft]=useState(''),[feedbackMessage,setFeedbackMessage]=useState('')
+  const load=async()=>{
+    const [users,pending]=await Promise.all([api('users'),api('users/pending')])
+    setAccounts(users)
+    setPendingUsers(pending)
+    setAccountEdits(Object.fromEntries(users.map(account=>[account.id,{name:account.name,designation:account.designation||'',daily_target:account.daily_target||100,role:account.role}])))
+    setPendingEdits(Object.fromEntries(pending.map(account=>[account.id,{name:account.name,designation:account.designation||'',daily_target:account.daily_target||100}])))
+  }
+  useEffect(()=>{load().catch(error=>setMessage(error.message)).finally(()=>setLoading(false))},[])
+  useEffect(()=>{
+    if(feedbackEmployeeId===null){setFeedbackItems([]);return}
+    let active=true
+    setFeedbackMessage('')
+    setFeedbackItems([])
+    api(`users/${feedbackEmployeeId}/feedback`).then(items=>{if(active)setFeedbackItems(items)}).catch(error=>{if(active)setFeedbackMessage(error.message)})
+    return ()=>{active=false}
+  },[feedbackEmployeeId])
+  const updateAccountField=(account,field,value)=>setAccountEdits(current=>({...current,[account.id]:{...current[account.id],[field]:value}}))
+  const updatePendingField=(account,field,value)=>setPendingEdits(current=>({...current,[account.id]:{...current[account.id],[field]:value}}))
+  const approve=async account=>{
+    setMessage('')
+    const edit=pendingEdits[account.id]||{name:account.name,designation:'',daily_target:100}
+    if(edit.name.trim().length<2){setMessage('Name must contain at least 2 characters.');return}
+    if(!window.confirm(`Approve ${account.username} as an Employee?`))return
+    try{
+      const approved=await api(`users/${account.id}/approve`,{name:edit.name,designation:edit.designation,daily_target:Number(edit.daily_target)})
+      await load()
+      setMessage(`${approved.name} approved.`)
+    }catch(error){setMessage(error.message)}
+  }
+  const deny=async account=>{
+    if(!window.confirm(`Deny ${account.username}'s employee request?`))return
+    setMessage('')
+    try{
+      await api(`users/${account.id}/deny`,{})
+      await load()
+      setMessage(`${account.username}'s request was denied.`)
+    }catch(error){setMessage(error.message)}
+  }
+  const saveAccount=async account=>{
+    setMessage('')
+    const edit=accountEdits[account.id]||{name:account.name,designation:account.designation||'',daily_target:account.daily_target||100,role:account.role}
+    if(edit.name.trim().length<2){setMessage('Name must contain at least 2 characters.');return}
+    if(edit.role!==account.role){
+      const change=edit.role==='management'?'grant Management access to':'remove Management access from'
+      if(!window.confirm(`This will ${change} ${account.username}. Continue?`))return
+    }
+    try{
+      const updated=await api(`users/${account.id}`,{name:edit.name,designation:edit.designation,daily_target:Number(edit.daily_target),role:edit.role},'PATCH')
+      await load()
+      setMessage(`${updated.username} account updated.`)
+    }catch(error){setMessage(error.message)}
+  }
+  const addFeedback=async event=>{
+    event.preventDefault()
+    if(feedbackEmployeeId===null)return
+    setFeedbackMessage('')
+    try{
+      await api(`users/${feedbackEmployeeId}/feedback`,{message:feedbackDraft})
+      setFeedbackDraft('')
+      setFeedbackItems(await api(`users/${feedbackEmployeeId}/feedback`))
+      setFeedbackMessage('Feedback added and visible to the employee.')
+    }catch(error){setFeedbackMessage(error.message)}
+  }
+  const toggleFeedback=employeeId=>{
+    setFeedbackDraft('')
+    setFeedbackEmployeeId(current=>current===employeeId?null:employeeId)
+  }
+  return <div className="space-y-4">
+   <header className="rounded-xl bg-[#0b1f44] p-5 text-white">
+    <h2 className="text-2xl font-semibold">Employee management</h2>
+    <p className="mt-1 text-sm text-slate-200">Employees sign up for their own login. Review requests, set their job designation and daily call target, and share feedback.</p>
+   </header>
+   <section className="rounded border border-slate-200 bg-white p-4">
+    <h3 className="mb-3 font-semibold">Pending employee requests</h3>
+    {loading?<p className="text-sm text-slate-600">Loading requests…</p>:pendingUsers.length===0?<p className="text-sm text-slate-600">No pending requests.</p>:<div className="space-y-4">{pendingUsers.map(account=>{
+     const edit=pendingEdits[account.id]||{name:account.name,designation:'',daily_target:100}
+     return <article key={account.id} className="border-t border-slate-200 pt-3">
+      <p className="mb-2 text-sm font-medium">{account.username} · Waiting for approval</p>
+      <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" onSubmit={event=>{event.preventDefault();approve(account)}}>
+       <label className="text-sm">Employee name<input aria-label={`${account.username} pending name`} value={edit.name} minLength="2" maxLength="120" required onChange={event=>updatePendingField(account,'name',event.target.value)}/></label>
+       <label className="text-sm">Designation<input aria-label={`${account.username} pending designation`} value={edit.designation} maxLength="120" onChange={event=>updatePendingField(account,'designation',event.target.value)}/></label>
+       <label className="text-sm">Daily call target<input aria-label={`${account.username} pending daily target`} type="number" min="1" max="1000" step="1" value={edit.daily_target} required onChange={event=>updatePendingField(account,'daily_target',event.target.value)}/></label>
+       <div className="flex items-end gap-2"><button type="submit">Approve employee</button><button type="button" onClick={()=>deny(account)}>Deny</button></div>
+      </form>
+     </article>
+    })}</div>}
+   </section>
+   <section className="rounded border border-slate-200 bg-white p-4">
+    <h3 className="mb-3 font-semibold">Active accounts</h3>
+    {loading?<p className="text-sm text-slate-600">Loading accounts…</p>:accounts.length===0?<p className="text-sm text-slate-600">No active accounts.</p>:<div className="space-y-4">{accounts.map(account=>{
+     const edit=accountEdits[account.id]||{name:account.name,designation:account.designation||'',daily_target:account.daily_target||100,role:account.role}
+     const changed=edit.name!==account.name||edit.designation!==(account.designation||'')||edit.role!==account.role||(edit.role==='employee'&&Number(edit.daily_target)!==Number(account.daily_target))
+     return <article key={account.id} className="space-y-3 border-t border-slate-200 pt-3">
+      <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" onSubmit={event=>{event.preventDefault();saveAccount(account)}}>
+       <div className="text-sm"><span className="block font-medium">Username</span>{account.username}</div>
+       <label className="text-sm">Name<input aria-label={`${account.username} name`} value={edit.name} minLength="2" maxLength="120" required onChange={event=>updateAccountField(account,'name',event.target.value)}/></label>
+       <label className="text-sm">Designation<input aria-label={`${account.username} designation`} value={edit.designation} maxLength="120" onChange={event=>updateAccountField(account,'designation',event.target.value)}/></label>
+       <label className="text-sm">Login role<select aria-label={`${account.username} login role`} value={edit.role} onChange={event=>updateAccountField(account,'role',event.target.value)}>
+        <option value="management">Management</option><option value="employee">Employee</option>
+       </select></label>
+       {edit.role==='employee'&&<label className="text-sm">Calls per day<input aria-label={`${account.username} daily call target`} type="number" min="1" max="1000" step="1" value={edit.daily_target} required onChange={event=>updateAccountField(account,'daily_target',event.target.value)}/></label>}
+       <div className="flex items-end gap-2"><button type="submit" disabled={!changed}>Save</button>{account.role==='employee'&&<button type="button" onClick={()=>toggleFeedback(account.id)}>Feedback</button>}</div>
+      </form>
+      {feedbackEmployeeId===account.id&&<section className="rounded bg-slate-50 p-3">
+       <h4 className="mb-2 font-medium">Feedback for {account.name}</h4>
+       {feedbackItems.length===0?<p className="text-sm text-slate-600">No feedback entries yet.</p>:<div className="mb-3 space-y-3">{feedbackItems.map(item=><article key={item.id} className="border-t border-slate-200 pt-2">
+        <p className="whitespace-pre-wrap text-sm">{item.message}</p><p className="mt-1 text-xs text-slate-500">{item.manager_name} · {attendanceTime(item.created_at)}</p>
+       </article>)}</div>}
+       <form className="space-y-2" onSubmit={addFeedback}>
+        <label className="block text-sm">Employee-visible feedback<textarea aria-label={`Feedback for ${account.username}`} value={feedbackDraft} maxLength="2000" required onChange={event=>setFeedbackDraft(event.target.value)}/></label>
+        <button type="submit">Add feedback</button>
+       </form>
+       {feedbackMessage&&<p role="status" className="mt-2 text-sm">{feedbackMessage}</p>}
+      </section>}
+     </article>
+    })}</div>}
+    {message&&<p role="status" className="mt-3 text-sm">{message}</p>}
+   </section>
   </div>
 }
 
@@ -815,7 +861,7 @@ function App(){
   const boss=u.role==='management'
   return <div className="md:flex min-h-screen">
    <nav className="bg-[#0b1f44] p-3 flex md:flex-col gap-1 overflow-x-auto md:w-52 shrink-0"><img src="/company-logo.jpeg" alt="Creator Space Lab" className="mb-2 h-24 w-full object-contain bg-white rounded"/>
-    {['dashboard','calendar','leads','admissions','calls','projects','payments'].map(n=><button key={n} onClick={()=>setTab(n)} className={tab===n?'!bg-[#c9a227] !text-[#0b1f44] text-left':'text-left'}>{label(n)}</button>)}
+    {['dashboard',...(boss?['employees']:[]),'calendar','leads','admissions','calls','projects','payments'].map(n=><button key={n} onClick={()=>setTab(n)} className={tab===n?'!bg-[#c9a227] !text-[#0b1f44] text-left':'text-left'}>{label(n)}</button>)}
     {!boss&&attendance&&<div className="mt-2 rounded bg-white/10 p-2 text-xs text-white">
      <div>{attendance.on_break?'Currently on break':'At work'}</div>
      <div>Signed in: {attendanceClock(attendance.login_at)}</div>
@@ -839,7 +885,7 @@ function App(){
       sessionStorage.clear();window.location.reload()
      }catch(error){setAttendanceError(error.message)}
     }}>Sign out</button></nav>
-   <main className="flex-1 min-w-0 p-4 space-y-4"><h1 className="text-xl font-semibold">{tab==='dashboard'?(boss?'Management dashboard':'Employee dashboard'):label(tab)} · {u.name}</h1>{tab==='dashboard'?<Dashboard boss={boss}/>:tab==='calendar'?<ShiftCalendar boss={boss}/>:tab==='admissions'?<Admissions boss={boss}/>:tab==='projects'?<Projects boss={boss}/>:<Records key={tab} kind={tab} boss={boss}/>}</main></div>
+   <main className="flex-1 min-w-0 p-4 space-y-4"><h1 className="text-xl font-semibold">{tab==='dashboard'?(boss?'Management dashboard':'Employee dashboard'):label(tab)} · {u.name}</h1>{tab==='dashboard'?<Dashboard boss={boss}/>:tab==='employees'&&boss?<EmployeeManagement/>:tab==='calendar'?<ShiftCalendar boss={boss}/>:tab==='admissions'?<Admissions boss={boss}/>:tab==='projects'?<Projects boss={boss}/>:<Records key={tab} kind={tab} boss={boss}/>}</main></div>
 }
 createRoot(document.getElementById('root')).render(
  <BrowserRouter>

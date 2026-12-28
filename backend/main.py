@@ -421,11 +421,13 @@ def attendance_report(start:dt.date,end:dt.date,u=Depends(boss)):
 
 @app.get("/api/users")
 def users(u=Depends(boss)):
-    with db.connect() as c: return q(c,"SELECT id,name,username,role,daily_target FROM users WHERE active AND approval_status='approved' ORDER BY id")
+    with db.connect() as c: return q(c,"SELECT id,name,username,role,designation,daily_target FROM users WHERE active AND approval_status='approved' ORDER BY id")
 
 class UserUpdate(BaseModel):
     name:str=Field(min_length=1,max_length=120)
     role:Literal["management","employee"]
+    designation:Optional[str]=Field(default=None,max_length=120)
+    daily_target:Optional[int]=Field(default=None,ge=1,le=1000)
 
 @app.patch("/api/users/{user_id}")
 def update_user(user_id:int,b:UserUpdate,u=Depends(boss)):
@@ -433,7 +435,7 @@ def update_user(user_id:int,b:UserUpdate,u=Depends(boss)):
     if len(name)<2: raise HTTPException(422,"Name must contain at least 2 characters")
     with db.begin() as c:
         q(c,"SELECT pg_advisory_xact_lock(hashtext('csl_crm_user_account_update'))")
-        current=q(c,"SELECT id,name,username,role,daily_target FROM users WHERE id=:i AND active AND approval_status='approved' FOR UPDATE",i=user_id)
+        current=q(c,"SELECT id,name,username,role,designation,daily_target FROM users WHERE id=:i AND active AND approval_status='approved' FOR UPDATE",i=user_id)
         if not current: raise HTTPException(404,"Active user not found")
         existing=current[0]
         if user_id==u["id"] and b.role!=existing["role"]:
@@ -442,26 +444,39 @@ def update_user(user_id:int,b:UserUpdate,u=Depends(boss)):
             managers=q(c,"SELECT count(*)::int AS count FROM users WHERE role='management' AND active AND approval_status='approved' AND id<>:i",i=user_id)
             if managers[0]["count"]<1:
                 raise HTTPException(409,"Cannot remove the last active Management account")
-        if name==existing["name"] and b.role==existing["role"]:
+        designation=existing["designation"] if b.designation is None else b.designation.strip() or None
+        daily_target=existing["daily_target"] if b.daily_target is None else b.daily_target
+        if name==existing["name"] and b.role==existing["role"] and designation==existing["designation"] and daily_target==existing["daily_target"]:
             return existing
-        updated=q(c,"""UPDATE users SET name=:name,role=:role,
+        updated=q(c,"""UPDATE users SET name=:name,role=:role,designation=:designation,daily_target=:daily_target,
                       token_version=token_version+CASE WHEN role<>:role THEN 1 ELSE 0 END
-                      WHERE id=:i RETURNING id,name,username,role,daily_target""",
-                  name=name,role=b.role,i=user_id)
-        audit(c,u,"user.update",old={k:existing[k] for k in ("id","name","username","role")},
-              new={k:updated[0][k] for k in ("id","name","username","role")})
+                      WHERE id=:i RETURNING id,name,username,role,designation,daily_target""",
+                  name=name,role=b.role,designation=designation,daily_target=daily_target,i=user_id)
+        audit(c,u,"user.update",old={k:existing[k] for k in ("id","name","username","role","designation","daily_target")},
+              new={k:updated[0][k] for k in ("id","name","username","role","designation","daily_target")})
     return updated[0]
 
 @app.get("/api/users/pending")
 def pending_users(u=Depends(boss)):
     with db.connect() as c:
-        return q(c,"SELECT id,name,username,approval_status,created_at FROM users WHERE role='employee' AND active AND approval_status='pending' ORDER BY created_at,id")
+        return q(c,"SELECT id,name,username,designation,daily_target,approval_status,created_at FROM users WHERE role='employee' AND active AND approval_status='pending' ORDER BY created_at,id")
+
+class EmployeeApproval(BaseModel):
+    name:Optional[str]=Field(default=None,min_length=1,max_length=120)
+    designation:Optional[str]=Field(default=None,max_length=120)
+    daily_target:Optional[int]=Field(default=None,ge=1,le=1000)
 
 @app.post("/api/users/{user_id}/approve")
-def approve_user(user_id:int,u=Depends(boss)):
+def approve_user(user_id:int,b:EmployeeApproval,u=Depends(boss)):
+    name=b.name.strip() if b.name is not None else None
+    if name is not None and len(name)<2: raise HTTPException(422,"Name must contain at least 2 characters")
+    designation=b.designation.strip() or None if b.designation is not None else None
     with db.begin() as c:
-        approved=q(c,"UPDATE users SET approval_status='approved' WHERE id=:i AND role='employee' AND active AND approval_status='pending' RETURNING id,name,username,daily_target",
-                   i=user_id)
+        approved=q(c,"""UPDATE users SET approval_status='approved',name=COALESCE(:name,name),
+                        designation=COALESCE(:designation,designation),daily_target=COALESCE(:daily_target,daily_target)
+                        WHERE id=:i AND role='employee' AND active AND approval_status='pending'
+                        RETURNING id,name,username,designation,daily_target""",
+                   name=name,designation=designation,daily_target=b.daily_target,i=user_id)
         if not approved: raise HTTPException(404,"Employee account request not found")
         audit(c,u,"user.approve",new=approved[0])
     return approved[0]
@@ -474,6 +489,39 @@ def deny_user(user_id:int,u=Depends(boss)):
         if not denied: raise HTTPException(404,"Pending employee account not found")
         audit(c,u,"user.deny",new=denied[0])
     return denied[0]
+
+class EmployeeFeedbackCreate(BaseModel):
+    message:str=Field(min_length=1,max_length=2000)
+
+@app.get("/api/users/{user_id}/feedback")
+def list_employee_feedback(user_id:int,u=Depends(boss)):
+    with db.connect() as c:
+        if not q(c,"SELECT id FROM users WHERE id=:i AND role='employee' AND active AND approval_status='approved'",i=user_id):
+            raise HTTPException(404,"Active employee not found")
+        return q(c,"""SELECT f.id,f.employee_id,f.message,f.created_at,m.name manager_name
+                       FROM employee_feedback f JOIN users m ON m.id=f.manager_id
+                       WHERE f.employee_id=:i ORDER BY f.created_at DESC,f.id DESC""",i=user_id)
+
+@app.post("/api/users/{user_id}/feedback")
+def add_employee_feedback(user_id:int,b:EmployeeFeedbackCreate,u=Depends(boss)):
+    message=b.message.strip()
+    if not message: raise HTTPException(422,"Feedback cannot be blank")
+    with db.begin() as c:
+        if not q(c,"SELECT id FROM users WHERE id=:i AND role='employee' AND active AND approval_status='approved' FOR UPDATE",i=user_id):
+            raise HTTPException(404,"Active employee not found")
+        feedback=q(c,"""INSERT INTO employee_feedback(employee_id,manager_id,message)
+                        VALUES(:employee,:manager,:message)
+                        RETURNING id,employee_id,message,created_at""",
+                   employee=user_id,manager=u["id"],message=message)[0]
+        audit(c,u,"employee.feedback",new=feedback)
+    return {**feedback,"manager_name":u["name"]}
+
+@app.get("/api/employee/feedback")
+def own_employee_feedback(u=Depends(employee)):
+    with db.connect() as c:
+        return q(c,"""SELECT f.id,f.message,f.created_at,m.name manager_name
+                       FROM employee_feedback f JOIN users m ON m.id=f.manager_id
+                       WHERE f.employee_id=:i ORDER BY f.created_at DESC,f.id DESC""",i=u["id"])
 
 class ShiftAssignment(BaseModel):
     employee_ids:list[int]=Field(min_length=1)
