@@ -425,6 +425,7 @@ function Projects({boss}){
 function Dashboard({boss}){
   const iso=d=>d.toLocaleDateString('en-CA'),today=iso(new Date())
   const [range,setRange]=useState([today,today]),[data,setData]=useState(),[employees,setEmployees]=useState([]),[pendingUsers,setPendingUsers]=useState([]),[projectNotifications,setProjectNotifications]=useState([]),[attendanceReport,setAttendanceReport]=useState(),[attendanceMsg,setAttendanceMsg]=useState(''),[notificationMsg,setNotificationMsg]=useState(''),[targetMsg,setTargetMsg]=useState(''),[approvalMsg,setApprovalMsg]=useState(''),[reportMsg,setReportMsg]=useState('')
+  const [accounts,setAccounts]=useState([]),[accountEdits,setAccountEdits]=useState({}),[accountMsg,setAccountMsg]=useState('')
   useEffect(()=>{
     let active=true
     const refresh=()=>{
@@ -436,7 +437,13 @@ function Dashboard({boss}){
     const timer=setInterval(refresh,30000)
     return ()=>{active=false;clearInterval(timer)}
   },[range,boss])
-  useEffect(()=>{if(boss){api('users').then(users=>setEmployees(users.filter(u=>u.role==='employee')));api('users/pending').then(setPendingUsers)}},[boss])
+  const loadAccounts=async()=>{
+    const users=await api('users')
+    setAccounts(users)
+    setEmployees(users.filter(user=>user.role==='employee'))
+    setAccountEdits(Object.fromEntries(users.map(user=>[user.id,{name:user.name,role:user.role}])))
+  }
+  useEffect(()=>{if(boss){loadAccounts().catch(error=>setAccountMsg(error.message));api('users/pending').then(setPendingUsers)}},[boss])
   const back=n=>{const d=new Date();d.setDate(d.getDate()-n);return iso(d)}
   const saveTarget=async employee=>{
     setTargetMsg('')
@@ -452,7 +459,7 @@ function Dashboard({boss}){
     try{
       await api(`users/${employee.id}/approve`,{})
       setPendingUsers(current=>current.filter(user=>user.id!==employee.id))
-      setEmployees(await api('users').then(users=>users.filter(user=>user.role==='employee')))
+      await loadAccounts()
       setApprovalMsg(`${employee.name}'s account is approved.`)
     }catch(e){setApprovalMsg(e.message)}
   }
@@ -463,6 +470,24 @@ function Dashboard({boss}){
       setPendingUsers(current=>current.filter(user=>user.id!==denied.id))
       setApprovalMsg(`${employee.name}'s request was denied and removed from the approval queue.`)
     }catch(e){setApprovalMsg(e.message)}
+  }
+  const saveAccount=async account=>{
+    setAccountMsg('')
+    const edit=accountEdits[account.id]||{name:account.name,role:account.role}
+    if(edit.role!==account.role){
+      const change=edit.role==='management'?'grant Management access to':'remove Management access from'
+      if(!window.confirm(`This will ${change} ${account.username}. Continue?`))return
+    }
+    try{
+      const updated=await api(`users/${account.id}`,{name:edit.name,role:edit.role},'PATCH')
+      setAccounts(current=>current.map(user=>user.id===updated.id?updated:user))
+      setAccountEdits(current=>({...current,[updated.id]:{name:updated.name,role:updated.role}}))
+      setEmployees(current=>{
+        const remaining=current.filter(user=>user.id!==updated.id)
+        return updated.role==='employee'?[...remaining,{...current.find(user=>user.id===updated.id),...updated}].sort((a,b)=>a.id-b.id):remaining
+      })
+      setAccountMsg(`${updated.username} account updated.`)
+    }catch(error){setAccountMsg(error.message)}
   }
   const markNotificationRead=async notification=>{
     setNotificationMsg('')
@@ -505,6 +530,23 @@ function Dashboard({boss}){
      <button type="button" onClick={()=>denyUser(employee)}>Deny</button>
     </div>)}</div>}
     <p role="status" className="mt-2 text-sm">{approvalMsg}</p>
+   </section>}
+   {boss&&<section className="rounded border border-slate-200 bg-white p-4">
+    <h2 className="mb-3 font-semibold">Manage account names and roles</h2>
+    {accounts.length===0?<p className="text-sm text-slate-600">No active accounts.</p>:<div className="space-y-2">{accounts.map(account=>{
+     const edit=accountEdits[account.id]||{name:account.name,role:account.role}
+     return <form key={account.id} className="flex flex-wrap items-center gap-2" onSubmit={event=>{event.preventDefault();saveAccount(account)}}>
+      <span className="min-w-32 text-sm">{account.username}</span>
+      <input aria-label={`${account.username} name`} className="!w-48" value={edit.name} minLength="2" maxLength="120" required
+       onChange={event=>setAccountEdits(current=>({...current,[account.id]:{...edit,name:event.target.value}}))}/>
+      <select aria-label={`${account.username} role`} value={edit.role}
+       onChange={event=>setAccountEdits(current=>({...current,[account.id]:{...edit,role:event.target.value}}))}>
+       <option value="management">Management</option><option value="employee">Employee</option>
+      </select>
+      <button type="submit" disabled={edit.name===account.name&&edit.role===account.role}>Save</button>
+     </form>
+    })}</div>}
+    <p role="status" className="mt-2 text-sm">{accountMsg}</p>
    </section>}
    {boss&&<section className="rounded border border-slate-200 bg-white p-4">
     <h2 className="mb-3 font-semibold">Employee daily call targets (admin only)</h2>

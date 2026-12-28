@@ -421,7 +421,36 @@ def attendance_report(start:dt.date,end:dt.date,u=Depends(boss)):
 
 @app.get("/api/users")
 def users(u=Depends(boss)):
-    with db.connect() as c: return q(c,"SELECT id,name,role,daily_target FROM users WHERE active AND approval_status='approved' ORDER BY id")
+    with db.connect() as c: return q(c,"SELECT id,name,username,role,daily_target FROM users WHERE active AND approval_status='approved' ORDER BY id")
+
+class UserUpdate(BaseModel):
+    name:str=Field(min_length=1,max_length=120)
+    role:Literal["management","employee"]
+
+@app.patch("/api/users/{user_id}")
+def update_user(user_id:int,b:UserUpdate,u=Depends(boss)):
+    name=b.name.strip()
+    if len(name)<2: raise HTTPException(422,"Name must contain at least 2 characters")
+    with db.begin() as c:
+        q(c,"SELECT pg_advisory_xact_lock(hashtext('csl_crm_user_account_update'))")
+        current=q(c,"SELECT id,name,username,role,daily_target FROM users WHERE id=:i AND active AND approval_status='approved' FOR UPDATE",i=user_id)
+        if not current: raise HTTPException(404,"Active user not found")
+        existing=current[0]
+        if user_id==u["id"] and b.role!=existing["role"]:
+            raise HTTPException(409,"You cannot change your own role")
+        if existing["role"]=="management" and b.role=="employee":
+            managers=q(c,"SELECT count(*)::int AS count FROM users WHERE role='management' AND active AND approval_status='approved' AND id<>:i",i=user_id)
+            if managers[0]["count"]<1:
+                raise HTTPException(409,"Cannot remove the last active Management account")
+        if name==existing["name"] and b.role==existing["role"]:
+            return existing
+        updated=q(c,"""UPDATE users SET name=:name,role=:role,
+                      token_version=token_version+CASE WHEN role<>:role THEN 1 ELSE 0 END
+                      WHERE id=:i RETURNING id,name,username,role,daily_target""",
+                  name=name,role=b.role,i=user_id)
+        audit(c,u,"user.update",old={k:existing[k] for k in ("id","name","username","role")},
+              new={k:updated[0][k] for k in ("id","name","username","role")})
+    return updated[0]
 
 @app.get("/api/users/pending")
 def pending_users(u=Depends(boss)):
