@@ -587,6 +587,16 @@ function EmployeeManagement(){
       setMessage(`${updated.username} account updated.`)
     }catch(error){setMessage(error.message)}
   }
+  const deactivateAccount=async account=>{
+    if(!window.confirm(`Deactivate ${account.username}? This employee will no longer be able to sign in.`))return
+    setMessage('')
+    try{
+      await api(`users/${account.id}/deactivate`,{},'PATCH')
+      await load()
+      setFeedbackEmployeeId(current=>current===account.id?null:current)
+      setMessage(`${account.username} account deactivated.`)
+    }catch(error){setMessage(error.message)}
+  }
   const addFeedback=async event=>{
     event.preventDefault()
     if(feedbackEmployeeId===null)return
@@ -636,7 +646,11 @@ function EmployeeManagement(){
         <option value="management">Management</option><option value="employee">Employee</option>
        </select></label>
        {edit.role==='employee'&&<label className="text-sm">Calls per day<input aria-label={`${account.username} daily call target`} type="number" min="1" max="1000" step="1" value={edit.daily_target} required onChange={event=>updateAccountField(account,'daily_target',event.target.value)}/></label>}
-       <div className="flex items-end gap-2"><button type="submit" disabled={!changed}>Save</button>{account.role==='employee'&&<button type="button" onClick={()=>toggleFeedback(account.id)}>Feedback</button>}</div>
+       <div className="flex items-end gap-2">
+        <button type="submit" disabled={!changed}>Save</button>
+        {account.role==='employee'&&<button type="button" onClick={()=>toggleFeedback(account.id)}>Feedback</button>}
+        {account.role==='employee'&&<button type="button" className="!bg-red-700" onClick={()=>deactivateAccount(account)}>Remove</button>}
+       </div>
       </form>
       {feedbackEmployeeId===account.id&&<section className="rounded bg-slate-50 p-3">
        <h4 className="mb-2 font-medium">Feedback for {account.name}</h4>
@@ -745,6 +759,20 @@ function App(){
   const u=savedUser&&(!requiredRole||savedUser.role===requiredRole)?savedUser:null,[tab,setTab]=useState('dashboard'),[authMode,setAuthMode]=useState(queryResetToken?'reset':'login'),[err,setErr]=useState(''),[notice,setNotice]=useState('')
   const [resetToken,setResetToken]=useState(queryResetToken)
   const [attendance,setAttendance]=useState(null),[attendanceSessionId,setAttendanceSessionId]=useState(u?.attendance_session_id||null),[attendanceError,setAttendanceError]=useState('')
+  useEffect(()=>{
+   if(!u)return
+   let active=true
+   api('me').then(profile=>{
+    if(!active)return
+    const current=me()
+    if(current&&current.token===u.token){
+      const changed=current.name!==profile.name||current.designation!==profile.designation||current.daily_target!==profile.daily_target||current.role!==profile.role
+      sessionStorage.setItem('u',JSON.stringify({...current,...profile,token:current.token}))
+      if(changed)window.location.reload()
+    }
+   }).catch(()=>{})
+   return ()=>{active=false}
+  },[u?.token])
   useEffect(()=>{
    sessionStorage.removeItem('attendance_daily_refresh')
    const markDirty=event=>{

@@ -182,6 +182,7 @@ def login(b:Login):
             audit(c,r[0],"attendance.login",new={"session_id":session["id"]})
         token=jwt.encode({"sub":str(r[0]["id"]),"ver":r[0]["token_version"],"exp":dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=10)},KEY,"HS256")
     return {"token":token,"name":r[0]["name"],"role":r[0]["role"],
+            "designation":r[0].get("designation"),"daily_target":r[0].get("daily_target"),
             "attendance_session_id":session["id"] if session else None}
 
 class ForgotPassword(BaseModel):
@@ -264,13 +265,18 @@ def user(authorization:str=Header("")):
         uid=int(claims["sub"])
         token_version=int(claims.get("ver",0))
     except Exception: raise HTTPException(401,"Sign in again")
-    with db.connect() as c: r=q(c,"SELECT id,name,role,token_version FROM users WHERE id=:i AND active AND approval_status='approved'",i=uid)
+    with db.connect() as c: r=q(c,"SELECT id,name,role,designation,daily_target,token_version FROM users WHERE id=:i AND active AND approval_status='approved'",i=uid)
     if not r: raise HTTPException(401,"Account disabled or awaiting approval")
     if token_version!=r[0]["token_version"]: raise HTTPException(401,"Sign in again")
     return r[0]
 def boss(u=Depends(user)):
     if u["role"]!="management": raise HTTPException(403,"Management only")
     return u
+
+@app.get("/api/me")
+def current_user(u=Depends(user)):
+    return {"id":u["id"],"name":u["name"],"role":u["role"],
+            "designation":u.get("designation"),"daily_target":u.get("daily_target")}
 def employee(u=Depends(user)):
     if u["role"]!="employee": raise HTTPException(403,"Employee account required")
     return u
@@ -489,6 +495,21 @@ def deny_user(user_id:int,u=Depends(boss)):
         if not denied: raise HTTPException(404,"Pending employee account not found")
         audit(c,u,"user.deny",new=denied[0])
     return denied[0]
+
+@app.patch("/api/users/{user_id}/deactivate")
+def deactivate_user(user_id:int,u=Depends(boss)):
+    if user_id==u["id"]:
+        raise HTTPException(409,"You cannot deactivate your own account")
+    with db.begin() as c:
+        deactivated=q(c,"""UPDATE users
+                        SET active=false,token_version=token_version+1
+                        WHERE id=:i AND role='employee' AND active AND approval_status='approved'
+                        RETURNING id,name,username,role,active""",
+                       i=user_id)
+        if not deactivated:
+            raise HTTPException(404,"Active employee account not found")
+        audit(c,u,"user.deactivate",new=deactivated[0])
+    return deactivated[0]
 
 class EmployeeFeedbackCreate(BaseModel):
     message:str=Field(min_length=1,max_length=2000)
