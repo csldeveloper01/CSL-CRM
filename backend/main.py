@@ -636,8 +636,9 @@ def lead_assignment_summary(u=Depends(boss)):
     with db.connect() as c:
         employees=q(c,"""SELECT u.id,u.name,u.active,u.approval_status,count(l.id)::int assigned_count
                          FROM users u LEFT JOIN leads l ON l.assigned_to=u.id
-                         WHERE u.role='employee' GROUP BY u.id,u.name,u.active,u.approval_status
-                         ORDER BY u.active DESC,u.name""")
+                         WHERE u.role='employee' AND u.active AND u.approval_status='approved'
+                         GROUP BY u.id,u.name,u.active,u.approval_status
+                         ORDER BY u.name""")
         totals=q(c,"""SELECT count(*)::int total_count,
                        count(*) FILTER(WHERE assigned_to IS NULL)::int unassigned_count
                        FROM leads""")[0]
