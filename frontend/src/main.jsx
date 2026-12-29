@@ -14,6 +14,20 @@ async function api(path,body,method){
   if(!r.ok)throw Error(typeof d.detail==='string'?d.detail:'Check the values entered')
   return d
 }
+function useEmployees(boss,onError){
+  const [employees,setEmployees]=useState([])
+  useEffect(()=>{
+    if(!boss){setEmployees([]);return}
+    let active=true
+    const refresh=()=>api('users').then(users=>{
+      if(active)setEmployees(users.filter(employee=>employee.role==='employee'))
+    }).catch(error=>{if(active)onError(error.message)})
+    refresh()
+    const timer=setInterval(refresh,30000)
+    return ()=>{active=false;clearInterval(timer)}
+  },[boss,onError])
+  return employees
+}
 const opts=s=>s.split(',')
 const durationLabel=seconds=>`${Math.floor(Number(seconds||0)/3600)}h ${Math.floor(Number(seconds||0)%3600/60)}m`
 const attendanceTime=value=>new Date(value).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})
@@ -54,26 +68,31 @@ function PasswordField({name,placeholder,minLength}){
 }
 
 function Records({kind,boss}){
-  const [rows,setRows]=useState([]),[paymentLedger,setPaymentLedger]=useState([]),[referralBonuses,setReferralBonuses]=useState([]),[leadEdits,setLeadEdits]=useState({}),[conversionLead,setConversionLead]=useState(null),[page,setPage]=useState(0),[search,setSearch]=useState(''),[msg,setMsg]=useState(''),[users,setUsers]=useState([]),[assignmentSummary,setAssignmentSummary]=useState(null),[leadEmployeeFilter,setLeadEmployeeFilter]=useState(''),[screenshot,setScreenshot]=useState(''),[paymentProjects,setPaymentProjects]=useState([]),[paymentMilestones,setPaymentMilestones]=useState([]),[selectedMilestone,setSelectedMilestone]=useState(null)
+  const [rows,setRows]=useState([]),[paymentLedger,setPaymentLedger]=useState([]),[referralBonuses,setReferralBonuses]=useState([]),[leadEdits,setLeadEdits]=useState({}),[conversionLead,setConversionLead]=useState(null),[page,setPage]=useState(0),[search,setSearch]=useState(''),[msg,setMsg]=useState(''),[assignmentSummary,setAssignmentSummary]=useState(null),[leadEmployeeFilter,setLeadEmployeeFilter]=useState(''),[screenshot,setScreenshot]=useState(''),[paymentProjects,setPaymentProjects]=useState([]),[paymentMilestones,setPaymentMilestones]=useState([]),[selectedMilestone,setSelectedMilestone]=useState(null)
+  const users=useEmployees(boss,setMsg)
   const employeeFilter=boss&&kind==='leads'&&leadEmployeeFilter?`&assigned_to=${leadEmployeeFilter}`:''
-  const load=()=>api(`list/${kind}?page=${page}&search=${encodeURIComponent(search)}${employeeFilter}`).then(result=>{
+  const load=(preserveEdits=false)=>api(`list/${kind}?page=${page}&search=${encodeURIComponent(search)}${employeeFilter}`).then(result=>{
     setRows(result)
-    if(kind==='leads'&&!boss)setLeadEdits(Object.fromEntries(result.map(row=>[row.id,{status:row.status,next_followup:row.next_followup||''}])))
+    if(kind==='leads'&&!boss)setLeadEdits(current=>Object.fromEntries(result.map(row=>[row.id,preserveEdits&&current[row.id]?current[row.id]:{status:row.status,next_followup:row.next_followup||''}])))
   }).catch(e=>setMsg(e.message))
-  const loadAssignmentSummary=()=>api('leads/assignment-summary').then(setAssignmentSummary).catch(e=>setMsg(e.message))
+  const loadAssignmentSummary=()=>api('leads/assignment-summary').then(summary=>{
+    setAssignmentSummary(summary)
+    setLeadEmployeeFilter(current=>summary.employees.some(employee=>String(employee.id)===current)?current:'')
+  }).catch(e=>setMsg(e.message))
   const loadReferralBonuses=()=>api('management/referral-bonuses').then(setReferralBonuses).catch(e=>setMsg(e.message))
   const loadPaymentLedger=()=>api(`management/project-payments?page=${page}&search=${encodeURIComponent(search)}`).then(setPaymentLedger).catch(e=>setMsg(e.message))
   useEffect(()=>{
    load()
-   if(boss&&kind==='payments'){
-    loadPaymentLedger()
-    const timer=setInterval(()=>{load();loadPaymentLedger()},30000)
-    return ()=>clearInterval(timer)
-   }
+   if(boss&&kind==='payments')loadPaymentLedger()
+   const timer=setInterval(()=>{
+    load(true)
+    if(boss&&kind==='payments')loadPaymentLedger()
+    if(boss&&kind==='leads')loadAssignmentSummary()
+   },30000)
+   return ()=>clearInterval(timer)
   },[page,search,boss,kind,leadEmployeeFilter])
   useEffect(()=>{
    if(boss&&kind==='leads'){
-    api('users').then(setUsers).catch(e=>setMsg(e.message))
     loadAssignmentSummary()
     loadReferralBonuses()
    }
@@ -217,15 +236,19 @@ function Records({kind,boss}){
 
 const ADMISSION_STAGES=['New','Contacted','Interested','Counseling','Application Started','Documents Pending','Admitted/Enrolled','Not Proceeding']
 function Admissions({boss}){
-  const [rows,setRows]=useState([]),[employees,setEmployees]=useState([]),[schools,setSchools]=useState([]),[edits,setEdits]=useState({}),[page,setPage]=useState(0),[search,setSearch]=useState(''),[school,setSchool]=useState(''),[message,setMessage]=useState('')
-  const load=()=>api(`admissions?page=${page}&search=${encodeURIComponent(search)}&school=${encodeURIComponent(school)}`).then(records=>{
+  const [rows,setRows]=useState([]),[schools,setSchools]=useState([]),[edits,setEdits]=useState({}),[page,setPage]=useState(0),[search,setSearch]=useState(''),[school,setSchool]=useState(''),[message,setMessage]=useState('')
+  const employees=useEmployees(boss,setMessage)
+  const load=(preserveEdits=false)=>api(`admissions?page=${page}&search=${encodeURIComponent(search)}&school=${encodeURIComponent(school)}`).then(records=>{
     setRows(records)
-    setEdits(Object.fromEntries(records.map(record=>[record.id,{stage:record.stage,follow_up_date:record.follow_up_date||'',notes:record.notes||'',
+    setEdits(current=>Object.fromEntries(records.map(record=>[record.id,preserveEdits&&current[record.id]?current[record.id]:{stage:record.stage,follow_up_date:record.follow_up_date||'',notes:record.notes||'',
       assigned_college:record.assigned_college||'',college_fee:record.college_fee||'0',fee_received:record.fee_received||'0'}])))
   })
-  useEffect(()=>{load().catch(error=>setMessage(error.message))},[page,search,school])
+  useEffect(()=>{
+    load().catch(error=>setMessage(error.message))
+    const timer=setInterval(()=>load(true).catch(error=>setMessage(error.message)),30000)
+    return ()=>clearInterval(timer)
+  },[page,search,school])
   useEffect(()=>{api('admissions/schools').then(result=>setSchools(result.map(row=>row.school_name))).catch(error=>setMessage(error.message))},[])
-  useEffect(()=>{if(boss)api('users').then(users=>setEmployees(users.filter(user=>user.role==='employee'))).catch(error=>setMessage(error.message))},[boss])
   const updateField=(id,field,value)=>setEdits(current=>({...current,[id]:{...current[id],[field]:value}}))
   const saveRecord=async record=>{
     setMessage('')
@@ -303,16 +326,20 @@ function Admissions({boss}){
 
 const PROJECT_STAGES=['Converted','Started','Content Writing','Development','Testing','Final Demonstration','Completed','On Hold']
 function Projects({boss}){
-  const [rows,setRows]=useState([]),[employees,setEmployees]=useState([]),[teamEdits,setTeamEdits]=useState({}),[progressEdits,setProgressEdits]=useState({}),[page,setPage]=useState(0),[search,setSearch]=useState(''),[message,setMessage]=useState('')
-  const load=()=>api(`projects?page=${page}&search=${encodeURIComponent(search)}`).then(projects=>{
+  const [rows,setRows]=useState([]),[teamEdits,setTeamEdits]=useState({}),[progressEdits,setProgressEdits]=useState({}),[page,setPage]=useState(0),[search,setSearch]=useState(''),[message,setMessage]=useState('')
+  const employees=useEmployees(boss,setMessage)
+  const load=(preserveEdits=false)=>api(`projects?page=${page}&search=${encodeURIComponent(search)}`).then(projects=>{
     setRows(projects)
-    setTeamEdits(Object.fromEntries(projects.map(project=>[project.id,{
+    setTeamEdits(current=>Object.fromEntries(projects.map(project=>[project.id,preserveEdits&&current[project.id]?current[project.id]:{
       converted_by_id:project.converted_by_id||'',developer_id:project.developer_id||'',content_writer_id:project.content_writer_id||''
     }])))
-    setProgressEdits(Object.fromEntries(projects.map(project=>[project.id,{project_status:project.project_status,github_url:project.github_url||''}])))
+    setProgressEdits(current=>Object.fromEntries(projects.map(project=>[project.id,preserveEdits&&current[project.id]?current[project.id]:{project_status:project.project_status,github_url:project.github_url||''}])))
   })
-  useEffect(()=>{load().catch(error=>setMessage(error.message))},[page,search])
-  useEffect(()=>{if(boss)api('users').then(users=>setEmployees(users.filter(employee=>employee.role==='employee'))).catch(error=>setMessage(error.message))},[boss])
+  useEffect(()=>{
+    load().catch(error=>setMessage(error.message))
+    const timer=setInterval(()=>load(true).catch(error=>setMessage(error.message)),30000)
+    return ()=>clearInterval(timer)
+  },[page,search])
   const editTeam=(id,key,value)=>setTeamEdits(current=>({...current,[id]:{...current[id],[key]:value}}))
   const editProgress=(id,key,value)=>setProgressEdits(current=>({...current,[id]:{...current[id],[key]:value}}))
   const saveTeam=async project=>{
@@ -674,11 +701,15 @@ function ShiftCalendar({boss}){
   const dateKey=date=>`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`
   const [month,setMonth]=useState(()=>{const date=new Date();return new Date(date.getFullYear(),date.getMonth(),1)})
   const [selectedDate,setSelectedDate]=useState(()=>dateKey(new Date()))
-  const [shifts,setShifts]=useState([]),[employees,setEmployees]=useState([]),[employeeIds,setEmployeeIds]=useState([]),[startTime,setStartTime]=useState('09:00'),[endTime,setEndTime]=useState('17:00'),[message,setMessage]=useState('')
+  const [shifts,setShifts]=useState([]),[employeeIds,setEmployeeIds]=useState([]),[startTime,setStartTime]=useState('09:00'),[endTime,setEndTime]=useState('17:00'),[message,setMessage]=useState('')
+  const employees=useEmployees(boss,setMessage)
   const year=month.getFullYear(),monthIndex=month.getMonth(),monthStart=dateKey(month),monthEnd=dateKey(new Date(year,monthIndex+1,0))
   const loadShifts=()=>api(`shifts?start=${monthStart}&end=${monthEnd}`).then(setShifts)
-  useEffect(()=>{loadShifts().catch(e=>setMessage(e.message))},[monthStart,monthEnd])
-  useEffect(()=>{if(boss)api('users').then(users=>setEmployees(users.filter(user=>user.role==='employee'))).catch(e=>setMessage(e.message))},[boss])
+  useEffect(()=>{
+    loadShifts().catch(e=>setMessage(e.message))
+    const timer=setInterval(()=>loadShifts().catch(e=>setMessage(e.message)),30000)
+    return ()=>clearInterval(timer)
+  },[monthStart,monthEnd])
   const offset=(new Date(year,monthIndex,1).getDay()+6)%7
   const dayCount=new Date(year,monthIndex+1,0).getDate()
   const days=Array.from({length:Math.ceil((offset+dayCount)/7)*7},(_,index)=>new Date(year,monthIndex,1-offset+index))
@@ -762,16 +793,18 @@ function App(){
   useEffect(()=>{
    if(!u)return
    let active=true
-   api('me').then(profile=>{
-    if(!active)return
-    const current=me()
-    if(current&&current.token===u.token){
-      const changed=current.name!==profile.name||current.designation!==profile.designation||current.daily_target!==profile.daily_target||current.role!==profile.role
-      sessionStorage.setItem('u',JSON.stringify({...current,...profile,token:current.token}))
-      if(changed)window.location.reload()
-    }
-   }).catch(()=>{})
-   return ()=>{active=false}
+   const refreshProfile=()=>api('me').then(profile=>{
+      if(!active)return
+      const current=me()
+      if(current&&current.token===u.token){
+       const changed=current.name!==profile.name||current.designation!==profile.designation||current.daily_target!==profile.daily_target||current.role!==profile.role
+       sessionStorage.setItem('u',JSON.stringify({...current,...profile,token:current.token}))
+       if(changed)window.location.reload()
+      }
+   }).catch(error=>console.error('Could not refresh the current user profile.',error))
+   refreshProfile()
+   const timer=setInterval(refreshProfile,30000)
+   return ()=>{active=false;clearInterval(timer)}
   },[u?.token])
   useEffect(()=>{
    sessionStorage.removeItem('attendance_daily_refresh')

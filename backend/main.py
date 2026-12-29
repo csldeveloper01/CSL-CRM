@@ -410,7 +410,9 @@ def attendance_report_data(start,end):
         "first_login":None,"last_logout":None,"elapsed_seconds":0,"break_seconds":0,"working_seconds":0}
         for row in staff}
     for session in sessions:
-        employee=employees[session["employee_id"]]
+        employee=employees.setdefault(session["employee_id"],{
+            "employee_id":session["employee_id"],"employee":session["employee"],"sessions":0,"active_sessions":0,
+            "first_login":None,"last_logout":None,"elapsed_seconds":0,"break_seconds":0,"working_seconds":0})
         employee["sessions"]+=1
         employee["active_sessions"]+=session["status"]=="Active"
         employee["first_login"]=min(employee["first_login"],session["login_at"]) if employee["first_login"] else session["login_at"]
@@ -640,8 +642,12 @@ def lead_assignment_summary(u=Depends(boss)):
                          GROUP BY u.id,u.name,u.active,u.approval_status
                          ORDER BY u.name""")
         totals=q(c,"""SELECT count(*)::int total_count,
-                       count(*) FILTER(WHERE assigned_to IS NULL)::int unassigned_count
-                       FROM leads""")[0]
+                       count(*) FILTER(WHERE l.assigned_to IS NULL OR NOT EXISTS(
+                           SELECT 1 FROM users employee
+                           WHERE employee.id=l.assigned_to AND employee.role='employee'
+                             AND employee.active AND employee.approval_status='approved'
+                       ))::int unassigned_count
+                       FROM leads l""")[0]
     return {"employees":employees,**totals}
 
 @app.get("/api/management/project-payments")
