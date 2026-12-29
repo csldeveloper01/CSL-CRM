@@ -68,7 +68,7 @@ function PasswordField({name,placeholder,minLength}){
 }
 
 function Records({kind,boss}){
-  const [rows,setRows]=useState([]),[paymentLedger,setPaymentLedger]=useState([]),[referralBonuses,setReferralBonuses]=useState([]),[leadEdits,setLeadEdits]=useState({}),[conversionLead,setConversionLead]=useState(null),[page,setPage]=useState(0),[search,setSearch]=useState(''),[msg,setMsg]=useState(''),[assignmentSummary,setAssignmentSummary]=useState(null),[leadEmployeeFilter,setLeadEmployeeFilter]=useState(''),[screenshot,setScreenshot]=useState(''),[paymentProjects,setPaymentProjects]=useState([]),[paymentMilestones,setPaymentMilestones]=useState([]),[selectedMilestone,setSelectedMilestone]=useState(null)
+  const [rows,setRows]=useState([]),[paymentLedger,setPaymentLedger]=useState([]),[referralBonuses,setReferralBonuses]=useState([]),[leadEdits,setLeadEdits]=useState({}),[conversionLead,setConversionLead]=useState(null),[page,setPage]=useState(0),[search,setSearch]=useState(''),[msg,setMsg]=useState(''),[assignmentSummary,setAssignmentSummary]=useState(null),[leadEmployeeFilter,setLeadEmployeeFilter]=useState(''),[distributing,setDistributing]=useState(false),[screenshot,setScreenshot]=useState(''),[paymentProjects,setPaymentProjects]=useState([]),[paymentMilestones,setPaymentMilestones]=useState([]),[selectedMilestone,setSelectedMilestone]=useState(null)
   const users=useEmployees(boss,setMsg)
   const employeeFilter=boss&&kind==='leads'&&leadEmployeeFilter?`&assigned_to=${leadEmployeeFilter}`:''
   const load=(preserveEdits=false)=>api(`list/${kind}?page=${page}&search=${encodeURIComponent(search)}${employeeFilter}`).then(result=>{
@@ -79,6 +79,20 @@ function Records({kind,boss}){
     setAssignmentSummary(summary)
     setLeadEmployeeFilter(current=>summary.employees.some(employee=>String(employee.id)===current)?current:'')
   }).catch(e=>setMsg(e.message))
+  const distributeUnassigned=async()=>{
+    const count=assignmentSummary?.unassigned_count||0
+    const employeeCount=assignmentSummary?.employees.length||0
+    if(!count||!employeeCount)return
+    if(!window.confirm(`Distribute ${count} unassigned leads evenly across ${employeeCount} active employees? Already assigned leads will not change.`))return
+    setDistributing(true);setMsg('')
+    try{
+      const result=await api('leads/distribute-unassigned',{},'POST')
+      const breakdown=Object.entries(result.distribution).map(([name,assigned])=>`${name}: ${assigned}`).join(', ')
+      setMsg(result.assigned?`Assigned ${result.assigned} leads${breakdown?` · ${breakdown}`:''}.`:'No unassigned leads remain.')
+      await Promise.all([load(),loadAssignmentSummary()])
+    }catch(error){setMsg(error.message)}
+    finally{setDistributing(false)}
+  }
   const loadReferralBonuses=()=>api('management/referral-bonuses').then(setReferralBonuses).catch(e=>setMsg(e.message))
   const loadPaymentLedger=()=>api(`management/project-payments?page=${page}&search=${encodeURIComponent(search)}`).then(setPaymentLedger).catch(e=>setMsg(e.message))
   useEffect(()=>{
@@ -179,19 +193,24 @@ function Records({kind,boss}){
    </section>}
    {boss&&kind==='leads'&&assignmentSummary&&<section className="space-y-3 rounded border border-slate-200 bg-white p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-     <div><h2 className="font-semibold">Lead assignment totals</h2><p className="text-sm text-slate-600">{assignmentSummary.total_count} total · {assignmentSummary.unassigned_count} unassigned</p></div>
-     <label className="text-sm">Filter by employee
-      <select value={leadEmployeeFilter} onChange={event=>{setLeadEmployeeFilter(event.target.value);setPage(0)}}>
-       <option value="">All employees ({assignmentSummary.total_count})</option>
-       {assignmentSummary.employees.map(employee=><option key={employee.id} value={employee.id}>{employee.name} — {employee.assigned_count} leads{employee.active?'':' (inactive)'}</option>)}
-      </select>
-     </label>
+     <div><h2 className="font-semibold">Lead assignment totals</h2><p className="text-sm text-slate-600">{assignmentSummary.total_count} total · {assignmentSummary.unassigned_count} unassigned{assignmentSummary.inactive_assigned_count?` · ${assignmentSummary.inactive_assigned_count} linked to inactive accounts`:''}</p></div>
+     <div className="flex flex-wrap items-end gap-3">
+      <button type="button" disabled={distributing||!assignmentSummary.unassigned_count||!assignmentSummary.employees.length} onClick={distributeUnassigned}>
+       {distributing?'Distributing…':`Distribute ${assignmentSummary.unassigned_count} unassigned`}
+      </button>
+      <label className="text-sm">Filter by employee
+       <select value={leadEmployeeFilter} onChange={event=>{setLeadEmployeeFilter(event.target.value);setPage(0)}}>
+        <option value="">All employees ({assignmentSummary.total_count})</option>
+        {assignmentSummary.employees.map(employee=><option key={employee.id} value={employee.id}>{employee.name} — {employee.assigned_count} leads</option>)}
+       </select>
+      </label>
+     </div>
     </div>
     <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
      {assignmentSummary.employees.map(employee=><button key={employee.id} type="button" aria-pressed={leadEmployeeFilter===String(employee.id)}
       className={leadEmployeeFilter===String(employee.id)?'!bg-[#c9a227] !text-[#0b1f44]':'text-left'}
       onClick={()=>{setLeadEmployeeFilter(leadEmployeeFilter===String(employee.id)?'':String(employee.id));setPage(0)}}>
-      {employee.name}{employee.active?'':' (inactive)'} · {employee.assigned_count} leads
+      {employee.name} · {employee.assigned_count} leads
      </button>)}
     </div>
    </section>}

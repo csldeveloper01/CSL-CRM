@@ -642,13 +642,37 @@ def lead_assignment_summary(u=Depends(boss)):
                          GROUP BY u.id,u.name,u.active,u.approval_status
                          ORDER BY u.name""")
         totals=q(c,"""SELECT count(*)::int total_count,
-                       count(*) FILTER(WHERE l.assigned_to IS NULL OR NOT EXISTS(
+                       count(*) FILTER(WHERE l.assigned_to IS NULL)::int unassigned_count,
+                       count(*) FILTER(WHERE l.assigned_to IS NOT NULL AND NOT EXISTS(
                            SELECT 1 FROM users employee
                            WHERE employee.id=l.assigned_to AND employee.role='employee'
                              AND employee.active AND employee.approval_status='approved'
-                       ))::int unassigned_count
+                       ))::int inactive_assigned_count
                        FROM leads l""")[0]
     return {"employees":employees,**totals}
+
+@app.post("/api/leads/distribute-unassigned")
+def distribute_unassigned_leads(u=Depends(boss)):
+    with db.begin() as c:
+        q(c,"SELECT pg_advisory_xact_lock(hashtext('csl_crm_unassigned_lead_distribution'))")
+        unassigned=q(c,"SELECT id FROM leads WHERE assigned_to IS NULL ORDER BY id FOR UPDATE")
+        if not unassigned:
+            return {"assigned":0,"distribution":{}}
+        employees=q(c,"SELECT id,name FROM users WHERE role='employee' AND active AND approval_status='approved' ORDER BY id FOR UPDATE")
+        if not employees:
+            raise HTTPException(409,"Create or activate an employee account before distributing leads")
+        ids=[employee["id"] for employee in employees]
+        counts=q(c,"SELECT assigned_to,count(*)::int assigned FROM leads WHERE assigned_to=ANY(:ids) GROUP BY assigned_to",ids=ids)
+        assigned={row["assigned_to"]:row["assigned"] for row in counts}
+        distribution={}
+        for lead in unassigned:
+            employee=min(employees,key=lambda item:(assigned.get(item["id"],0),item["id"]))
+            q(c,"UPDATE leads SET assigned_to=:employee WHERE id=:lead AND assigned_to IS NULL",
+              employee=employee["id"],lead=lead["id"])
+            assigned[employee["id"]]=assigned.get(employee["id"],0)+1
+            distribution[employee["name"]]=distribution.get(employee["name"],0)+1
+        audit(c,u,"lead.distribute_unassigned",new={"assigned":len(unassigned),"distribution":distribution})
+    return {"assigned":len(unassigned),"distribution":distribution}
 
 @app.get("/api/management/project-payments")
 def project_payment_ledger(page:int=0,search:str="",u=Depends(boss)):
