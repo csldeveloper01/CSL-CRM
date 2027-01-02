@@ -1,7 +1,7 @@
 CREATE TABLE users(id serial PRIMARY KEY,name text NOT NULL,username text UNIQUE NOT NULL,password text NOT NULL,
  role text NOT NULL CHECK(role IN('management','employee')),designation text,daily_target int DEFAULT 100,email text,token_version int NOT NULL DEFAULT 0,
  active bool DEFAULT true,approval_status text NOT NULL DEFAULT 'approved' CHECK(approval_status IN('pending','approved','denied')),
- created_at timestamptz DEFAULT now());
+ must_change_password bool NOT NULL DEFAULT false,created_at timestamptz DEFAULT now());
 CREATE TABLE leads(id serial PRIMARY KEY,name text NOT NULL,phone varchar(10) UNIQUE NOT NULL,email text,college text,department text,academic_year text,
  interest text,source text,assigned_to int REFERENCES users,referred_by int REFERENCES users,notes text,last_contacted timestamptz,next_followup date,created_at timestamptz DEFAULT now(),
  status text DEFAULT 'New' CHECK(status IN('New','Not Contacted','Contacted','Interested','Follow-up Required','Not Interested','Converted')));

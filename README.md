@@ -3,7 +3,7 @@ Run locally: `cp .env.example .env`, edit it, `docker compose up --build db app`
 Management sign-in: `/admin`. Employee sign-in: `/employees`. Each path accepts only its matching account role; signing in at `/` redirects to the matching path.
 Employees submit call logs, projects, and payments. Management can view activity, import and assign leads, and review project/payment submissions without submitting employee records.
 Management can download a date-filtered `.xlsx` report from the dashboard with summary, employee performance, leads, calls, projects, project milestones, payments, and admissions sheets.
-The login page includes signup for employee accounts. New employee accounts remain pending until management approves or denies them from the dashboard; pending and denied accounts cannot sign in or access CRM pages. Denied requests are removed from the approval queue.
+The login page includes signup for employee accounts. New employee accounts remain pending until management approves or denies them from the dashboard; pending and denied accounts cannot sign in or access CRM pages. Denied requests are removed from the approval queue. Management can also create approved employee accounts directly with a temporary password; the employee must change it at first sign-in before accessing the CRM. These employees can receive future lead and admissions imports, while existing record assignments remain unchanged.
 Employee login, logout, and repeated sign-in sessions are recorded separately. The CRM sends an attendance heartbeat every 30 seconds; when a browser closes, it attempts to log out immediately, and a missed heartbeat is reported as an estimated logout after two minutes. An open break is closed at logout. Management can monitor employee session, break, elapsed, and working-time totals for the selected dates on the dashboard; the Excel report includes `Attendance Summary` and `Attendance Sessions` sheets. Management dashboards also show a call alert when an employee is below 100 calls today.
 Every open CRM page reloads daily at midnight Asia/Kolkata to refresh its data. If a form has unsaved changes, the user is asked before reloading; declining retries after 15 minutes. A scheduled reload preserves an employee's active attendance session.
 The Calendar sidebar lets management assign timed shifts to one or more employees; employees see only their own scheduled shifts. Shift times are displayed in India Standard Time.
@@ -24,6 +24,6 @@ Vercel frontend: set the project root to `frontend`, build with `npm run build`,
 
 Demo leads are disabled by default (`SEED_DEMO=0`). Set `SEED_DEMO=1` only when you explicitly want sample records. Back up the database with `pg_dump`.
 
-Before real use: give each person their own password (there is no change-password screen yet).
+For an existing PostgreSQL deployment, apply `backend/migrations/002_employee_temporary_password.sql` before deploying the employee onboarding update. This migration is idempotent; the employee-creation endpoint also ensures the column exists.
 
 Not built yet: full user management (deactivate/reactivate accounts), imported call logs and matching, fraud exception screen, and audit log viewer.

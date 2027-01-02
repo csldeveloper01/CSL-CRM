@@ -591,13 +591,33 @@ function Dashboard({boss}){
 
 function EmployeeManagement(){
   const [accounts,setAccounts]=useState([]),[pendingUsers,setPendingUsers]=useState([]),[accountEdits,setAccountEdits]=useState({}),[pendingEdits,setPendingEdits]=useState({})
-  const [loading,setLoading]=useState(true),[message,setMessage]=useState(''),[feedbackEmployeeId,setFeedbackEmployeeId]=useState(null),[feedbackItems,setFeedbackItems]=useState([]),[feedbackDraft,setFeedbackDraft]=useState(''),[feedbackMessage,setFeedbackMessage]=useState('')
+  const [loading,setLoading]=useState(true),[message,setMessage]=useState(''),[creating,setCreating]=useState(false),[feedbackEmployeeId,setFeedbackEmployeeId]=useState(null),[feedbackItems,setFeedbackItems]=useState([]),[feedbackDraft,setFeedbackDraft]=useState(''),[feedbackMessage,setFeedbackMessage]=useState('')
   const load=async()=>{
     const [users,pending]=await Promise.all([api('users'),api('users/pending')])
     setAccounts(users)
     setPendingUsers(pending)
     setAccountEdits(Object.fromEntries(users.map(account=>[account.id,{name:account.name,designation:account.designation||'',daily_target:account.daily_target||100,role:account.role}])))
     setPendingEdits(Object.fromEntries(pending.map(account=>[account.id,{name:account.name,designation:account.designation||'',daily_target:account.daily_target||100}])))
+  }
+  const createEmployee=async event=>{
+    event.preventDefault()
+    setMessage('')
+    setCreating(true)
+    const form=event.currentTarget
+    const values=Object.fromEntries(new FormData(form))
+    try{
+      const created=await api('users',{
+        name:values.name,
+        username:values.username,
+        designation:values.designation,
+        daily_target:Number(values.daily_target),
+        temporary_password:values.temporary_password
+      })
+      form.reset()
+      await load()
+      setMessage(`${created.name} can now sign in and must change the temporary password.`)
+    }catch(error){setMessage(error.message)}
+    finally{setCreating(false)}
   }
   useEffect(()=>{load().catch(error=>setMessage(error.message)).finally(()=>setLoading(false))},[])
   useEffect(()=>{
@@ -672,8 +692,20 @@ function EmployeeManagement(){
   return <div className="space-y-4">
    <header className="rounded-xl bg-[#0b1f44] p-5 text-white">
     <h2 className="text-2xl font-semibold">Employee management</h2>
-    <p className="mt-1 text-sm text-slate-200">Employees sign up for their own login. Review requests, set their job designation and daily call target, and share feedback.</p>
+    <p className="mt-1 text-sm text-slate-200">Create employees directly or review signup requests, set job details and call targets, and share feedback.</p>
    </header>
+   <section className="rounded border border-slate-200 bg-white p-4">
+    <h3 className="mb-1 font-semibold">Create employee account</h3>
+    <p className="mb-3 text-sm text-slate-600">New employees can receive future Leads and Admissions imports. Existing records keep their current assignments.</p>
+    <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" onSubmit={createEmployee}>
+     <label className="text-sm">Employee name<input name="name" minLength="2" maxLength="120" required/></label>
+     <label className="text-sm">Username<input name="username" minLength="3" maxLength="64" autoComplete="off" required/></label>
+     <label className="text-sm">Designation<input name="designation" maxLength="120"/></label>
+     <label className="text-sm">Daily call target<input name="daily_target" type="number" min="1" max="1000" step="1" defaultValue="100" required/></label>
+     <label className="text-sm">Temporary password<PasswordField name="temporary_password" placeholder="At least 8 characters" minLength={8}/></label>
+     <div className="flex items-end"><button type="submit" disabled={creating}>{creating?'Creating…':'Create employee'}</button></div>
+    </form>
+   </section>
    <section className="rounded border border-slate-200 bg-white p-4">
     <h3 className="mb-3 font-semibold">Pending employee requests</h3>
     {loading?<p className="text-sm text-slate-600">Loading requests…</p>:pendingUsers.length===0?<p className="text-sm text-slate-600">No pending requests.</p>:<div className="space-y-4">{pendingUsers.map(account=>{
@@ -821,7 +853,7 @@ function App(){
   const [resetToken,setResetToken]=useState(queryResetToken)
   const [attendance,setAttendance]=useState(null),[attendanceSessionId,setAttendanceSessionId]=useState(u?.attendance_session_id||null),[attendanceError,setAttendanceError]=useState('')
   useEffect(()=>{
-   if(!u)return
+   if(!u||u.must_change_password)return
    let active=true
    const refreshProfile=()=>api('me').then(profile=>{
       if(!active)return
@@ -867,7 +899,7 @@ function App(){
    }
   },[])
   useEffect(()=>{
-   if(!u||u.role!=='employee')return
+   if(!u||u.must_change_password||u.role!=='employee')return
    let active=true
    const reopen=sessionStorage.getItem('attendance_reopen_required')==='1'
    api('attendance/login',{session_id:reopen?null:u.attendance_session_id||null}).then(async result=>{
@@ -884,7 +916,7 @@ function App(){
    return ()=>{active=false}
   },[u?.token])
   useEffect(()=>{
-   if(!u||u.role!=='employee'||!attendanceSessionId)return
+   if(!u||u.must_change_password||u.role!=='employee'||!attendanceSessionId)return
    const refresh=async()=>{
     try{
      await api('attendance/heartbeat',{session_id:attendanceSessionId})
@@ -895,7 +927,7 @@ function App(){
    return ()=>clearInterval(timer)
   },[u?.token,attendanceSessionId])
   useEffect(()=>{
-   if(!u||u.role!=='employee'||!attendanceSessionId)return
+   if(!u||u.must_change_password||u.role!=='employee'||!attendanceSessionId)return
    const token=u.token
    const closeSession=()=>{
     if(sessionStorage.getItem('attendance_daily_refresh')==='1')return
@@ -907,6 +939,29 @@ function App(){
    window.addEventListener('pagehide',closeSession)
    return ()=>window.removeEventListener('pagehide',closeSession)
   },[u?.token,attendanceSessionId])
+  if(u?.must_change_password)return <main className="min-h-screen flex items-center justify-center px-4 py-10">
+   <form className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-lg" onSubmit={async event=>{
+    event.preventDefault();setErr('');setNotice('')
+    const form=event.currentTarget
+    const values=Object.fromEntries(new FormData(form))
+    try{
+     if(values.new_password!==values.confirm_password)throw Error('Passwords do not match')
+     const result=await api('password/change',{current_password:values.current_password,new_password:values.new_password})
+     const current=me()
+     sessionStorage.setItem('u',JSON.stringify({...current,...result,attendance_session_id:null}))
+     window.location.reload()
+    }catch(error){setErr(error.message)}
+   }}>
+    <img src="/company-logo.jpeg" alt="Creator Space Lab" className="mx-auto h-32 w-auto object-contain"/>
+    <div className="text-center"><h1 className="text-2xl font-semibold text-[#0b1f44]">Change temporary password</h1><p className="mt-1 text-sm text-slate-500">Choose a new password before continuing to the CRM.</p></div>
+    <PasswordField name="current_password" placeholder="Temporary password"/>
+    <PasswordField name="new_password" placeholder="New password (at least 8 characters)" minLength={8}/>
+    <PasswordField name="confirm_password" placeholder="Confirm new password" minLength={8}/>
+    <button className="w-full">Save new password</button>
+    <button type="button" className="w-full !bg-transparent !text-[#0b1f44]" onClick={()=>{sessionStorage.clear();window.location.reload()}}>Sign out</button>
+    <p role="alert" className="text-sm text-red-600">{err}</p>
+   </form>
+  </main>
   if(!u)return <main className="min-h-screen flex items-center justify-center px-4 py-10">
    <form className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-lg" onSubmit={async e=>{
     e.preventDefault();setErr('');setNotice('')

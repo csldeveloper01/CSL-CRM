@@ -63,6 +63,7 @@ def run_legacy_database_setup():
         q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS email text")
         q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0")
         q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_status text NOT NULL DEFAULT 'approved'")
+        q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password bool NOT NULL DEFAULT false")
         q(c,"ALTER TABLE leads ADD COLUMN IF NOT EXISTS email text")
         q(c,"ALTER TABLE leads ADD COLUMN IF NOT EXISTS referred_by int REFERENCES users")
         q(c,"ALTER TABLE users DROP CONSTRAINT IF EXISTS users_approval_status_check")
@@ -177,13 +178,14 @@ def login(b:Login):
             raise HTTPException(403,"Your account is waiting for management approval.")
         fails.pop(name,None)
         session=None
-        if r[0]["role"]=="employee":
+        if r[0]["role"]=="employee" and not r[0].get("must_change_password",False):
             session=q(c,"INSERT INTO attendance_sessions(user_id) VALUES(:id) RETURNING id",id=r[0]["id"])[0]
             audit(c,r[0],"attendance.login",new={"session_id":session["id"]})
         token=jwt.encode({"sub":str(r[0]["id"]),"ver":r[0]["token_version"],"exp":dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=10)},KEY,"HS256")
     return {"token":token,"name":r[0]["name"],"role":r[0]["role"],
             "designation":r[0].get("designation"),"daily_target":r[0].get("daily_target"),
-            "attendance_session_id":session["id"] if session else None}
+            "attendance_session_id":session["id"] if session else None,
+            "must_change_password":r[0].get("must_change_password",False)}
 
 class ForgotPassword(BaseModel):
     username:str=Field(min_length=1,max_length=64)
@@ -259,16 +261,24 @@ def reset_password(b:ResetPassword):
         audit(c,admin,"password.reset")
     return {"ok":True}
 
-def user(authorization:str=Header("")):
+def authenticated_user(authorization:str=Header("")):
     try:
         claims=jwt.decode(authorization.removeprefix("Bearer "),KEY,["HS256"])
         uid=int(claims["sub"])
         token_version=int(claims.get("ver",0))
     except Exception: raise HTTPException(401,"Sign in again")
-    with db.connect() as c: r=q(c,"SELECT id,name,role,designation,daily_target,token_version FROM users WHERE id=:i AND active AND approval_status='approved'",i=uid)
+    with db.connect() as c:
+        r=q(c,"""SELECT u.id,u.name,u.role,u.designation,u.daily_target,u.token_version,
+                         COALESCE((to_jsonb(u)->>'must_change_password')::boolean,false) must_change_password
+                  FROM users u WHERE u.id=:i AND u.active AND u.approval_status='approved'""",i=uid)
     if not r: raise HTTPException(401,"Account disabled or awaiting approval")
     if token_version!=r[0]["token_version"]: raise HTTPException(401,"Sign in again")
     return r[0]
+def user(authorization:str=Header("")):
+    u=authenticated_user(authorization)
+    if u["must_change_password"]:
+        raise HTTPException(403,"Change your temporary password before using the CRM")
+    return u
 def boss(u=Depends(user)):
     if u["role"]!="management": raise HTTPException(403,"Management only")
     return u
@@ -276,7 +286,8 @@ def boss(u=Depends(user)):
 @app.get("/api/me")
 def current_user(u=Depends(user)):
     return {"id":u["id"],"name":u["name"],"role":u["role"],
-            "designation":u.get("designation"),"daily_target":u.get("daily_target")}
+            "designation":u.get("designation"),"daily_target":u.get("daily_target"),
+            "must_change_password":u["must_change_password"]}
 def employee(u=Depends(user)):
     if u["role"]!="employee": raise HTTPException(403,"Employee account required")
     return u
@@ -285,6 +296,33 @@ def own_lead(c,u,i):
     r=q(c,"SELECT * FROM leads WHERE id=:i AND (cast(:s as int) IS NULL OR assigned_to=:s)",i=i,s=scope(u))
     if not r: raise HTTPException(404,"Lead not found")
     return r[0]
+
+class TemporaryPasswordChange(BaseModel):
+    current_password:str=Field(min_length=1)
+    new_password:str=Field(min_length=8,max_length=72)
+
+@app.post("/api/password/change")
+def change_temporary_password(b:TemporaryPasswordChange,u=Depends(authenticated_user)):
+    if not u["must_change_password"]:
+        raise HTTPException(409,"There is no temporary password to change")
+    if len(b.new_password.encode())>72:
+        raise HTTPException(422,"Password must be no more than 72 UTF-8 bytes")
+    if b.current_password==b.new_password:
+        raise HTTPException(422,"Choose a new password different from the temporary password")
+    with db.begin() as c:
+        account=q(c,"SELECT password,token_version FROM users WHERE id=:id AND active AND approval_status='approved' FOR UPDATE",id=u["id"])
+        if not account:
+            raise HTTPException(401,"Account disabled or awaiting approval")
+        if not bcrypt.checkpw(b.current_password.encode(),account[0]["password"].encode()):
+            raise HTTPException(400,"Temporary password is incorrect")
+        password=bcrypt.hashpw(b.new_password.encode(),bcrypt.gensalt()).decode()
+        updated=q(c,"""UPDATE users SET password=:password,must_change_password=false,
+                        token_version=token_version+1 WHERE id=:id RETURNING token_version""",
+                  password=password,id=u["id"])[0]
+        audit(c,u,"user.temporary_password.change")
+        token=jwt.encode({"sub":str(u["id"]),"ver":updated["token_version"],
+                          "exp":dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=10)},KEY,"HS256")
+    return {"token":token,"must_change_password":False}
 
 class AttendanceSessionRequest(BaseModel):
     session_id:Optional[int]=None
@@ -429,7 +467,39 @@ def attendance_report(start:dt.date,end:dt.date,u=Depends(boss)):
 
 @app.get("/api/users")
 def users(u=Depends(boss)):
-    with db.connect() as c: return q(c,"SELECT id,name,username,role,designation,daily_target FROM users WHERE active AND approval_status='approved' ORDER BY id")
+    with db.connect() as c:
+        return q(c,"""SELECT u.id,u.name,u.username,u.role,u.designation,u.daily_target,
+                             COALESCE((to_jsonb(u)->>'must_change_password')::boolean,false) must_change_password
+                      FROM users u WHERE u.active AND u.approval_status='approved' ORDER BY u.id""")
+
+class EmployeeCreate(BaseModel):
+    name:str=Field(min_length=2,max_length=120)
+    username:str=Field(min_length=3,max_length=64)
+    temporary_password:str=Field(min_length=8,max_length=72)
+    designation:Optional[str]=Field(default=None,max_length=120)
+    daily_target:int=Field(default=100,ge=1,le=1000)
+
+@app.post("/api/users")
+def create_employee(b:EmployeeCreate,u=Depends(boss)):
+    name=b.name.strip()
+    username=b.username.strip().lower()
+    designation=b.designation.strip() or None if b.designation is not None else None
+    if len(name)<2: raise HTTPException(422,"Name must contain at least 2 characters")
+    if not re.fullmatch(r"[a-z0-9_.-]+",username):
+        raise HTTPException(422,"Username may contain letters, numbers, dots, underscores or hyphens")
+    if len(b.temporary_password.encode())>72:
+        raise HTTPException(422,"Temporary password must be no more than 72 UTF-8 bytes")
+    encoded=bcrypt.hashpw(b.temporary_password.encode(),bcrypt.gensalt()).decode()
+    with db.begin() as c:
+        if q(c,"SELECT id FROM users WHERE username=:username",username=username):
+            raise HTTPException(409,"Username already exists")
+        q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password bool NOT NULL DEFAULT false")
+        created=q(c,"""INSERT INTO users(name,username,password,role,designation,daily_target,approval_status,must_change_password)
+                        VALUES(:name,:username,:password,'employee',:designation,:daily_target,'approved',true)
+                        RETURNING id,name,username,role,designation,daily_target,must_change_password""",
+                  name=name,username=username,password=encoded,designation=designation,daily_target=b.daily_target)[0]
+        audit(c,u,"user.create",new={k:created[k] for k in ("id","name","username","role","designation","daily_target")})
+    return created
 
 class UserUpdate(BaseModel):
     name:str=Field(min_length=1,max_length=120)
