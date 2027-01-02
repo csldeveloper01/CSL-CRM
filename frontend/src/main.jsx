@@ -888,7 +888,6 @@ function App(){
    return ()=>{active=false;clearInterval(timer)}
   },[u?.token])
   useEffect(()=>{
-   sessionStorage.removeItem('attendance_daily_refresh')
    const markDirty=event=>{
     const form=event.target instanceof Element?event.target.closest('form'):null
     if(form)form.dataset.dailyRefreshDirty='true'
@@ -906,7 +905,6 @@ function App(){
      timer=setTimeout(refresh,15*60*1000)
      return
     }
-    sessionStorage.setItem('attendance_daily_refresh','1')
     window.location.reload()
    }
    timer=setTimeout(refresh,Math.max(0,nextKolkataMidnight()-Date.now()))
@@ -920,13 +918,11 @@ function App(){
   useEffect(()=>{
    if(!u||u.must_change_password||u.role!=='employee')return
    let active=true
-   const reopen=sessionStorage.getItem('attendance_reopen_required')==='1'
-   api('attendance/login',{session_id:reopen?null:u.attendance_session_id||null}).then(async result=>{
+   api('attendance/login',{session_id:u.attendance_session_id||null}).then(async result=>{
     if(!active)return
     const current=me()
     if(current&&current.token===u.token){
      sessionStorage.setItem('u',JSON.stringify({...current,attendance_session_id:result.session_id}))
-     sessionStorage.removeItem('attendance_reopen_required')
      setAttendanceSessionId(result.session_id)
     }
     const status=await api(`attendance/status?session_id=${result.session_id}`)
@@ -944,19 +940,6 @@ function App(){
    }
    const timer=setInterval(refresh,30000)
    return ()=>clearInterval(timer)
-  },[u?.token,attendanceSessionId])
-  useEffect(()=>{
-   if(!u||u.must_change_password||u.role!=='employee'||!attendanceSessionId)return
-   const token=u.token
-   const closeSession=()=>{
-    if(sessionStorage.getItem('attendance_daily_refresh')==='1')return
-    sessionStorage.setItem('attendance_reopen_required','1')
-    fetch(apiUrl('attendance/logout'),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-     body:JSON.stringify({session_id:attendanceSessionId,reason:'CRM closed'}),keepalive:true})
-     .catch(error=>console.error('Could not submit automatic attendance logout.',error))
-   }
-   window.addEventListener('pagehide',closeSession)
-   return ()=>window.removeEventListener('pagehide',closeSession)
   },[u?.token,attendanceSessionId])
   if(u?.must_change_password)return <main className="min-h-screen flex items-center justify-center px-4 py-10">
    <form className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-lg" onSubmit={async event=>{
@@ -1005,7 +988,6 @@ function App(){
      const loggedIn=await api('login',{username:values.username,password:values.password})
      if(requiredRole&&loggedIn.role!==requiredRole)throw Error(requiredRole==='management'?'Use an admin account at /admin.':'Use an employee account at /employees.')
      form.reset()
-     sessionStorage.removeItem('attendance_reopen_required')
      sessionStorage.setItem('u',JSON.stringify(loggedIn))
      navigate(requiredRole?route:loggedIn.role==='management'?'/admin':'/employees',{replace:true})
     }catch(x){setErr(x.message)}
