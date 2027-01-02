@@ -583,6 +583,89 @@ def deactivate_user(user_id:int,u=Depends(boss)):
         audit(c,u,"user.deactivate",new=deactivated[0])
     return deactivated[0]
 
+@app.delete("/api/users/{user_id}")
+def delete_user(user_id:int,u=Depends(boss)):
+    if user_id==u["id"]:
+        raise HTTPException(409,"You cannot delete your own account")
+    evidence_paths=[]
+    try:
+        with db.begin() as c:
+            q(c,"SELECT pg_advisory_xact_lock(hashtext('csl_crm_user_delete'))")
+            target=q(c,"""SELECT id,name,username FROM users
+                          WHERE id=:id AND role='employee' AND active AND approval_status='approved'
+                          FOR UPDATE""",id=user_id)
+            if not target:
+                raise HTTPException(404,"Active employee account not found")
+            lead_ids=[row["id"] for row in q(c,"SELECT id FROM leads WHERE assigned_to=:id OR referred_by=:id",id=user_id)]
+            project_filter="""submitted_by=:id OR converted_by=:id OR developer_id=:id
+                              OR content_writer_id=:id OR reviewed_by=:id"""
+            project_params={"id":user_id}
+            if lead_ids:
+                project_filter+=" OR lead_id=ANY(:lead_ids)"
+                project_params["lead_ids"]=lead_ids
+            projects=q(c,f"SELECT id,lead_id FROM projects WHERE {project_filter} FOR UPDATE",**project_params)
+            project_ids=[row["id"] for row in projects]
+            lead_ids=sorted(set(lead_ids)|{row["lead_id"] for row in projects})
+
+            q(c,"DELETE FROM password_reset_tokens WHERE user_id=:id",id=user_id)
+            q(c,"DELETE FROM break_logs WHERE user_id=:id OR session_id IN (SELECT id FROM attendance_sessions WHERE user_id=:id)",id=user_id)
+            q(c,"DELETE FROM attendance_sessions WHERE user_id=:id",id=user_id)
+            q(c,"DELETE FROM attendance WHERE user_id=:id",id=user_id)
+            q(c,"DELETE FROM employee_shifts WHERE employee_id=:id OR assigned_by=:id",id=user_id)
+            q(c,"DELETE FROM employee_feedback WHERE employee_id=:id OR manager_id=:id",id=user_id)
+            q(c,"DELETE FROM admissions WHERE assigned_to=:id",id=user_id)
+            q(c,"""DELETE FROM audit_logs
+                   WHERE user_id=:id OR (action LIKE 'user.%' AND
+                       (old->>'id'=CAST(:id AS text) OR new->>'id'=CAST(:id AS text)))""",id=user_id)
+            if project_ids:
+                q(c,"DELETE FROM notifications WHERE recipient_id=:id OR project_id=ANY(:ids)",id=user_id,ids=project_ids)
+                payment_filter="submitted_by=:id OR verified_by=:id OR project_id=ANY(:ids)"
+                payment_params={"id":user_id,"ids":project_ids}
+            else:
+                q(c,"DELETE FROM notifications WHERE recipient_id=:id",id=user_id)
+                payment_filter="submitted_by=:id OR verified_by=:id"
+                payment_params={"id":user_id}
+            evidence_paths=[row["evidence_path"] for row in q(c,f"SELECT evidence_path FROM payments WHERE {payment_filter}",**payment_params) if row["evidence_path"]]
+            q(c,f"DELETE FROM payments WHERE {payment_filter}",**payment_params)
+            if lead_ids or project_ids:
+                conditions=["employee_id=:id"]
+                params={"id":user_id}
+                if lead_ids:
+                    conditions.append("lead_id=ANY(:lead_ids)")
+                    params["lead_ids"]=lead_ids
+                if project_ids:
+                    conditions.append("project_id=ANY(:project_ids)")
+                    params["project_ids"]=project_ids
+                q(c,"DELETE FROM referral_bonuses WHERE "+" OR ".join(conditions),**params)
+            else:
+                q(c,"DELETE FROM referral_bonuses WHERE employee_id=:id",id=user_id)
+            if lead_ids:
+                q(c,"DELETE FROM calls WHERE user_id=:id OR lead_id=ANY(:lead_ids)",id=user_id,lead_ids=lead_ids)
+            else:
+                q(c,"DELETE FROM calls WHERE user_id=:id",id=user_id)
+            if project_ids:
+                q(c,"DELETE FROM projects WHERE id=ANY(:ids)",ids=project_ids)
+            if lead_ids:
+                q(c,"DELETE FROM leads WHERE id=ANY(:ids)",ids=lead_ids)
+            q(c,"DELETE FROM users WHERE id=:id",id=user_id)
+    except IntegrityError as error:
+        logger.exception("Could not permanently delete employee %s because linked data remains",user_id)
+        raise HTTPException(409,"Employee could not be deleted because linked CRM records remain") from error
+    failed_evidence_cleanup=False
+    for filename in set(evidence_paths):
+        if not re.fullmatch(r"[0-9a-f]{32}\.(?:jpe?g|png|webp)",filename):
+            logger.error("Skipping unsafe payment evidence filename during employee deletion")
+            failed_evidence_cleanup=True
+            continue
+        try:
+            (EVIDENCE_DIR/filename).unlink(missing_ok=True)
+        except OSError:
+            logger.exception("Could not remove payment evidence during employee deletion")
+            failed_evidence_cleanup=True
+    if failed_evidence_cleanup:
+        raise HTTPException(500,"Employee and CRM records were deleted, but some payment evidence files could not be removed")
+    return {"deleted":True,"id":target[0]["id"],"username":target[0]["username"]}
+
 class EmployeeFeedbackCreate(BaseModel):
     message:str=Field(min_length=1,max_length=2000)
 
@@ -743,6 +826,33 @@ def distribute_unassigned_leads(u=Depends(boss)):
             distribution[employee["name"]]=distribution.get(employee["name"],0)+1
         audit(c,u,"lead.distribute_unassigned",new={"assigned":len(unassigned),"distribution":distribution})
     return {"assigned":len(unassigned),"distribution":distribution}
+
+@app.post("/api/leads/rebalance")
+def rebalance_leads(u=Depends(boss)):
+    with db.begin() as c:
+        q(c,"SELECT pg_advisory_xact_lock(hashtext('csl_crm_unassigned_lead_distribution'))")
+        q(c,"LOCK TABLE leads IN SHARE ROW EXCLUSIVE MODE")
+        leads=q(c,"SELECT id FROM leads ORDER BY id FOR UPDATE")
+        employees=q(c,"SELECT id,name FROM users WHERE role='employee' AND active AND approval_status='approved' ORDER BY id FOR UPDATE")
+        if not leads:
+            return {"total":0,"changed":0,"distribution":{}}
+        if not employees:
+            raise HTTPException(409,"Create or activate an employee account before rebalancing leads")
+        lead_ids=[lead["id"] for lead in leads]
+        employee_ids=[employees[index%len(employees)]["id"] for index in range(len(leads))]
+        changed=q(c,"""UPDATE leads AS l SET assigned_to=allocation.employee_id
+                       FROM unnest(CAST(:lead_ids AS integer[]),CAST(:employee_ids AS integer[]))
+                            AS allocation(lead_id,employee_id)
+                       WHERE l.id=allocation.lead_id
+                         AND l.assigned_to IS DISTINCT FROM allocation.employee_id
+                       RETURNING l.id""",lead_ids=lead_ids,employee_ids=employee_ids)
+        distribution={}
+        employee_names={employee["id"]:employee["name"] for employee in employees}
+        for employee_id in employee_ids:
+            employee_name=employee_names[employee_id]
+            distribution[employee_name]=distribution.get(employee_name,0)+1
+        audit(c,u,"lead.rebalance",new={"total":len(leads),"changed":len(changed),"distribution":distribution})
+    return {"total":len(leads),"changed":len(changed),"distribution":distribution}
 
 @app.get("/api/management/project-payments")
 def project_payment_ledger(page:int=0,search:str="",u=Depends(boss)):

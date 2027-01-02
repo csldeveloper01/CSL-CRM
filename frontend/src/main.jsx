@@ -93,6 +93,20 @@ function Records({kind,boss}){
     }catch(error){setMsg(error.message)}
     finally{setDistributing(false)}
   }
+  const rebalanceLeads=async()=>{
+    const total=assignmentSummary?.total_count||0
+    const employeeCount=assignmentSummary?.employees.length||0
+    if(!total||!employeeCount)return
+    if(!window.confirm(`Reassign all ${total} leads across ${employeeCount} active employees? This changes existing lead ownership, including leads already assigned. Admissions records are not affected.`))return
+    setDistributing(true);setMsg('')
+    try{
+      const result=await api('leads/rebalance',{},'POST')
+      const breakdown=Object.entries(result.distribution).map(([name,count])=>`${name}: ${count}`).join(', ')
+      setMsg(`Rebalanced ${result.total} leads; changed ${result.changed} assignments${breakdown?` · ${breakdown}`:''}.`)
+      await Promise.all([load(),loadAssignmentSummary()])
+    }catch(error){setMsg(error.message)}
+    finally{setDistributing(false)}
+  }
   const loadReferralBonuses=()=>api('management/referral-bonuses').then(setReferralBonuses).catch(e=>setMsg(e.message))
   const loadPaymentLedger=()=>api(`management/project-payments?page=${page}&search=${encodeURIComponent(search)}`).then(setPaymentLedger).catch(e=>setMsg(e.message))
   useEffect(()=>{
@@ -208,6 +222,9 @@ function Records({kind,boss}){
      <div className="flex flex-wrap items-end gap-3">
       <button type="button" disabled={distributing||!assignmentSummary.unassigned_count||!assignmentSummary.employees.length} onClick={distributeUnassigned}>
        {distributing?'Distributing…':`Distribute ${assignmentSummary.unassigned_count} unassigned`}
+      </button>
+      <button type="button" className="!bg-red-700" disabled={distributing||!assignmentSummary.total_count||!assignmentSummary.employees.length} onClick={rebalanceLeads}>
+       {distributing?'Working…':`Rebalance all ${assignmentSummary.total_count} leads`}
       </button>
       <label className="text-sm">Filter by employee
        <select value={leadEmployeeFilter} onChange={event=>{setLeadEmployeeFilter(event.target.value);setPage(0)}}>
@@ -591,7 +608,7 @@ function Dashboard({boss}){
 
 function EmployeeManagement(){
   const [accounts,setAccounts]=useState([]),[pendingUsers,setPendingUsers]=useState([]),[accountEdits,setAccountEdits]=useState({}),[pendingEdits,setPendingEdits]=useState({})
-  const [loading,setLoading]=useState(true),[message,setMessage]=useState(''),[creating,setCreating]=useState(false),[feedbackEmployeeId,setFeedbackEmployeeId]=useState(null),[feedbackItems,setFeedbackItems]=useState([]),[feedbackDraft,setFeedbackDraft]=useState(''),[feedbackMessage,setFeedbackMessage]=useState('')
+  const [loading,setLoading]=useState(true),[message,setMessage]=useState(''),[creating,setCreating]=useState(false),[deletingId,setDeletingId]=useState(null),[feedbackEmployeeId,setFeedbackEmployeeId]=useState(null),[feedbackItems,setFeedbackItems]=useState([]),[feedbackDraft,setFeedbackDraft]=useState(''),[feedbackMessage,setFeedbackMessage]=useState('')
   const load=async()=>{
     const [users,pending]=await Promise.all([api('users'),api('users/pending')])
     setAccounts(users)
@@ -664,15 +681,17 @@ function EmployeeManagement(){
       setMessage(`${updated.username} account updated.`)
     }catch(error){setMessage(error.message)}
   }
-  const deactivateAccount=async account=>{
-    if(!window.confirm(`Deactivate ${account.username}? This employee will no longer be able to sign in.`))return
+  const deleteAccount=async account=>{
+    if(!window.confirm(`Permanently delete ${account.username} and all CRM records linked to this employee? This removes their leads and admissions, related calls, projects, payments and screenshots, attendance, shifts, feedback, and audit history. This cannot be undone.`))return
     setMessage('')
+    setDeletingId(account.id)
     try{
-      await api(`users/${account.id}/deactivate`,{},'PATCH')
+      await api(`users/${account.id}`,undefined,'DELETE')
       await load()
       setFeedbackEmployeeId(current=>current===account.id?null:current)
-      setMessage(`${account.username} account deactivated.`)
+      setMessage(`${account.username} and linked CRM data were permanently deleted.`)
     }catch(error){setMessage(error.message)}
+    finally{setDeletingId(null)}
   }
   const addFeedback=async event=>{
     event.preventDefault()
@@ -738,7 +757,7 @@ function EmployeeManagement(){
        <div className="flex items-end gap-2">
         <button type="submit" disabled={!changed}>Save</button>
         {account.role==='employee'&&<button type="button" onClick={()=>toggleFeedback(account.id)}>Feedback</button>}
-        {account.role==='employee'&&<button type="button" className="!bg-red-700" onClick={()=>deactivateAccount(account)}>Remove</button>}
+        {account.role==='employee'&&<button type="button" className="!bg-red-700" disabled={deletingId===account.id} onClick={()=>deleteAccount(account)}>{deletingId===account.id?'Deleting…':'Delete permanently'}</button>}
        </div>
       </form>
       {feedbackEmployeeId===account.id&&<section className="rounded bg-slate-50 p-3">
