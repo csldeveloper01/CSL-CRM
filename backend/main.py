@@ -66,6 +66,7 @@ def run_legacy_database_setup():
         q(c,"ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password bool NOT NULL DEFAULT false")
         q(c,"ALTER TABLE leads ADD COLUMN IF NOT EXISTS email text")
         q(c,"ALTER TABLE leads ADD COLUMN IF NOT EXISTS referred_by int REFERENCES users")
+        q(c,"ALTER TABLE leads ADD COLUMN IF NOT EXISTS student_referrer_id int REFERENCES leads ON DELETE SET NULL")
         q(c,"ALTER TABLE users DROP CONSTRAINT IF EXISTS users_approval_status_check")
         q(c,"ALTER TABLE users ADD CONSTRAINT users_approval_status_check CHECK(approval_status IN('pending','approved','denied'))")
         q(c,"CREATE TABLE IF NOT EXISTS password_reset_tokens(token_hash text PRIMARY KEY,user_id int NOT NULL REFERENCES users,expires_at timestamptz NOT NULL,used_at timestamptz,created_at timestamptz NOT NULL DEFAULT now())")
@@ -77,18 +78,27 @@ def run_legacy_database_setup():
         q(c,"ALTER TABLE projects ADD COLUMN IF NOT EXISTS converted_by int REFERENCES users")
         q(c,"ALTER TABLE projects ADD COLUMN IF NOT EXISTS developer_id int REFERENCES users")
         q(c,"ALTER TABLE projects ADD COLUMN IF NOT EXISTS content_writer_id int REFERENCES users")
+        q(c,"ALTER TABLE projects ADD COLUMN IF NOT EXISTS student_referral_bonus numeric(12,2) NOT NULL DEFAULT 0 CHECK(student_referral_bonus>=0 AND student_referral_bonus<=total)")
         q(c,"ALTER TABLE projects ADD COLUMN IF NOT EXISTS project_status text NOT NULL DEFAULT 'Converted' CHECK(project_status IN('Converted','Started','Content Writing','Development','Testing','Final Demonstration','Completed','On Hold'))")
         q(c,"ALTER TABLE projects ADD COLUMN IF NOT EXISTS github_url text")
         q(c,"UPDATE projects SET converted_by=submitted_by WHERE converted_by IS NULL")
         q(c,"""CREATE TABLE IF NOT EXISTS project_milestones(id serial PRIMARY KEY,project_id int NOT NULL REFERENCES projects ON DELETE CASCADE,
              ordinal int NOT NULL CHECK(ordinal BETWEEN 1 AND 4),name text NOT NULL,amount numeric(12,2) NOT NULL CHECK(amount>=0),
              status text NOT NULL DEFAULT 'Due' CHECK(status IN('Due','Submitted','Received')),UNIQUE(project_id,ordinal))""")
+        q(c,"ALTER TABLE project_milestones DROP CONSTRAINT IF EXISTS project_milestones_status_check")
+        q(c,"ALTER TABLE project_milestones ADD CONSTRAINT project_milestones_status_check CHECK(status IN('Due','Submitted','Received','Waived'))")
         q(c,"""CREATE TABLE IF NOT EXISTS referral_bonuses(
              id serial PRIMARY KEY,lead_id int NOT NULL UNIQUE REFERENCES leads ON DELETE CASCADE,
              project_id int NOT NULL UNIQUE REFERENCES projects ON DELETE CASCADE,
              employee_id int NOT NULL REFERENCES users,amount numeric(12,2) NOT NULL CHECK(amount>0),
              awarded_at timestamptz NOT NULL DEFAULT now())""")
         q(c,"CREATE INDEX IF NOT EXISTS referral_bonuses_employee_awarded_idx ON referral_bonuses(employee_id,awarded_at DESC)")
+        q(c,"""CREATE TABLE IF NOT EXISTS student_referral_bonuses(
+             id serial PRIMARY KEY,referred_lead_id int NOT NULL UNIQUE REFERENCES leads ON DELETE CASCADE,
+             project_id int NOT NULL UNIQUE REFERENCES projects ON DELETE CASCADE,
+             referrer_lead_id int NOT NULL REFERENCES leads ON DELETE CASCADE,
+             amount numeric(12,2) NOT NULL CHECK(amount>0),awarded_at timestamptz NOT NULL DEFAULT now())""")
+        q(c,"CREATE INDEX IF NOT EXISTS student_referral_bonuses_referrer_awarded_idx ON student_referral_bonuses(referrer_lead_id,awarded_at DESC)")
         q(c,"""INSERT INTO project_milestones(project_id,ordinal,name,amount)
              SELECT p.id,m.ordinal,m.name,
                     CASE WHEN m.ordinal=4 THEN p.total-round(p.total/4,2)*3 ELSE round(p.total/4,2) END
@@ -763,11 +773,22 @@ def update_daily_target(user_id:int,b:DailyTarget,u=Depends(boss)):
 LISTS={
  "leads":("""SELECT l.id,l.name,l.phone,l.email,l.college,l.department,l.academic_year,l.interest,l.source,
              l.assigned_to,l.notes,l.last_contacted,l.next_followup,l.created_at,l.status,
-             employee.name employee,referrer.name referral_by
+             employee.name employee,referrer.name referral_by,student_referrer.name student_referral_by
              FROM leads l LEFT JOIN users employee ON employee.id=l.assigned_to
-             LEFT JOIN users referrer ON referrer.id=l.referred_by""","l.assigned_to=:s","l.id"),
+             LEFT JOIN users referrer ON referrer.id=l.referred_by
+             LEFT JOIN leads student_referrer ON student_referrer.id=l.student_referrer_id""","l.assigned_to=:s","l.id"),
  "calls":("SELECT c.id,l.name student,l.phone,u.name employee,c.called_at,c.source,c.outcome,c.duration_sec,c.followup_date,c.verification,c.notes FROM calls c JOIN leads l ON l.id=c.lead_id JOIN users u ON u.id=c.user_id","c.user_id=:s","c.id"),
- "projects":("SELECT p.id,l.name student,l.college,p.title,p.category,p.team_size,p.team_members,p.total,p.advance,p.total-p.advance balance_after_advance,p.approval,p.project_status,p.github_url,p.converted_by converted_by_id,cv.name converted_by,p.developer_id,dv.name developer,p.content_writer_id,wv.name content_writer,u.name employee FROM projects p JOIN leads l ON l.id=p.lead_id JOIN users u ON u.id=p.submitted_by LEFT JOIN users cv ON cv.id=p.converted_by LEFT JOIN users dv ON dv.id=p.developer_id LEFT JOIN users wv ON wv.id=p.content_writer_id","(p.submitted_by=:s OR p.converted_by=:s OR p.developer_id=:s OR p.content_writer_id=:s)","p.id"),
+ "projects":("""SELECT p.id,l.name student,l.college,p.title,p.category,p.team_size,p.team_members,p.total,
+                 p.student_referral_bonus referral_bonus,p.total-p.student_referral_bonus net_total,p.advance,
+                 coalesce((SELECT sum(y.amount) FROM payments y WHERE y.project_id=p.id AND y.status='Verified'),0) paid_total,
+                 greatest(p.total-p.student_referral_bonus-coalesce(
+                   (SELECT sum(y.amount) FROM payments y WHERE y.project_id=p.id AND y.status='Verified'),0),0) balance,
+                 p.approval,p.project_status,p.github_url,p.converted_by converted_by_id,cv.name converted_by,
+                 p.developer_id,dv.name developer,p.content_writer_id,wv.name content_writer,u.name employee
+                 FROM projects p JOIN leads l ON l.id=p.lead_id JOIN users u ON u.id=p.submitted_by
+                 LEFT JOIN users cv ON cv.id=p.converted_by LEFT JOIN users dv ON dv.id=p.developer_id
+                 LEFT JOIN users wv ON wv.id=p.content_writer_id""",
+                "(p.submitted_by=:s OR p.converted_by=:s OR p.developer_id=:s OR p.content_writer_id=:s)","p.id"),
  "payments":("SELECT y.id,y.project_id,l.name student,pm.name milestone,y.paid_on,y.amount,y.mode,y.reference,u.name submitted_by,y.status,y.remarks,(y.evidence_path IS NOT NULL) has_screenshot FROM payments y JOIN projects p ON p.id=y.project_id LEFT JOIN project_milestones pm ON pm.id=y.milestone_id JOIN leads l ON l.id=p.lead_id JOIN users u ON u.id=y.submitted_by","p.submitted_by=:s","y.id"),
 }
 @app.get("/api/list/{kind}")
@@ -860,6 +881,13 @@ def project_payment_ledger(page:int=0,search:str="",u=Depends(boss)):
         return q(c,"""SELECT p.id project_id,p.title project_title,l.name student,l.college,
                        p.approval project_approval,p.project_status,converter.name converted_by,
                        developer.name developer,writer.name content_writer,
+                       p.total gross_total,p.student_referral_bonus referral_bonus,
+                       p.total-p.student_referral_bonus net_total,
+                       coalesce((SELECT sum(verified.amount) FROM payments verified
+                                 WHERE verified.project_id=p.id AND verified.status='Verified'),0) paid_total,
+                       greatest(p.total-p.student_referral_bonus-coalesce(
+                         (SELECT sum(verified.amount) FROM payments verified
+                          WHERE verified.project_id=p.id AND verified.status='Verified'),0),0) balance,
                        m.id milestone_id,m.ordinal,m.name milestone,m.amount milestone_amount,m.status milestone_status,
                        payment.id payment_id,payment.paid_on,payment.amount paid_amount,payment.mode,payment.reference,
                        coalesce(payment.status,'Not submitted') payment_status,submitter.name submitted_by,
@@ -1039,6 +1067,7 @@ class ReferralLead(BaseModel):
     email:str=""
     college:str=""
     department:str=""
+    student_referrer_phone:str=""
 
 @app.post("/api/leads/referrals")
 def add_referral_lead(b:ReferralLead,u=Depends(employee)):
@@ -1050,21 +1079,46 @@ def add_referral_lead(b:ReferralLead,u=Depends(employee)):
     details["email"]=details["email"].strip()
     details["college"]=details["college"].strip()
     details["department"]=details["department"].strip()
+    student_referrer_phone=details.pop("student_referrer_phone").strip()
+    referrer_phone=phone(student_referrer_phone) if student_referrer_phone else None
+    if referrer_phone==details["phone"]:
+        raise HTTPException(422,"A student cannot refer themselves")
     with db.begin() as c:
-        lead=q(c,"""INSERT INTO leads(name,phone,email,college,department,source,assigned_to,referred_by)
-                     VALUES(:name,:phone,:email,:college,:department,'Employee referral',:employee,:employee)
-                     RETURNING id,name,phone""",**details,employee=u["id"])[0]
-        audit(c,u,"lead.referral",new={"lead_id":lead["id"],"phone":lead["phone"]})
-    return {"ok":True,"lead":lead,"message":"Referral added. The ₹500 bonus is awarded after management approves their project."}
+        student_referrer=None
+        if referrer_phone:
+            referrers=q(c,"""SELECT l.id,l.name FROM leads l
+                             WHERE l.phone=:phone AND l.status='Converted'
+                               AND EXISTS(SELECT 1 FROM projects p WHERE p.lead_id=l.id AND p.approval='Approved')
+                             FOR SHARE""",phone=referrer_phone)
+            if not referrers:
+                raise HTTPException(422,"Student referrers must already have an approved project")
+            student_referrer=referrers[0]
+        lead=q(c,"""INSERT INTO leads(name,phone,email,college,department,source,assigned_to,referred_by,student_referrer_id)
+                     VALUES(:name,:phone,:email,:college,:department,:source,:employee,:referred_by,:student_referrer_id)
+                     RETURNING id,name,phone""",
+               **details,employee=u["id"],
+               source="Student referral" if student_referrer else "Employee referral",
+               referred_by=None if student_referrer else u["id"],
+               student_referrer_id=student_referrer["id"] if student_referrer else None)[0]
+        audit(c,u,"lead.referral",new={"lead_id":lead["id"],"phone":lead["phone"],
+                                      "student_referrer_id":student_referrer["id"] if student_referrer else None})
+    message=("Referral added. The ₹500 student bonus will reduce the project's final milestone first and is awarded "
+             "after management approves the project." if student_referrer else
+             "Referral added. The ₹500 employee bonus is awarded after management approves their project.")
+    return {"ok":True,"lead":lead,"message":message}
 
 @app.get("/api/management/referral-bonuses")
 def management_referral_bonuses(u=Depends(boss)):
     with db.connect() as c:
-        return q(c,"""SELECT b.id,b.employee_id,employee.name employee,b.lead_id,lead.name referred_student,
+        return q(c,"""SELECT b.id,'Employee' referrer_type,employee.name referrer,lead.name referred_student,
                        lead.phone,project.id project_id,project.title project,b.amount,b.awarded_at
                        FROM referral_bonuses b JOIN users employee ON employee.id=b.employee_id
                        JOIN leads lead ON lead.id=b.lead_id JOIN projects project ON project.id=b.project_id
-                       ORDER BY b.awarded_at DESC,b.id DESC""")
+                       UNION ALL
+                       SELECT b.id,'Student',referrer.name,lead.name,lead.phone,project.id,project.title,b.amount,b.awarded_at
+                       FROM student_referral_bonuses b JOIN leads referrer ON referrer.id=b.referrer_lead_id
+                       JOIN leads lead ON lead.id=b.referred_lead_id JOIN projects project ON project.id=b.project_id
+                       ORDER BY awarded_at DESC,id DESC""")
 
 ADMISSION_STAGES=("New","Contacted","Interested","Counseling","Application Started",
                   "Documents Pending","Admitted/Enrolled","Not Proceeding")
@@ -1232,28 +1286,45 @@ class Project(BaseModel):
 def add_project(b:Project,u=Depends(employee)):
     with db.begin() as c:
         lead=own_lead(c,u,b.lead_id)
-        project=q(c,"""INSERT INTO projects(lead_id,submitted_by,title,category,team_size,team_members,total,advance,converted_by)
-                       VALUES(:lead_id,:uid,:title,:category,:team_size,:team_members,:total,:advance,:converted_by)
-                       RETURNING id""",
-                  uid=u["id"],converted_by=lead["assigned_to"] or u["id"],**b.model_dump())[0]
         total=b.total.quantize(Decimal("0.01"))
+        referral_bonus=REFERRAL_BONUS_AMOUNT if lead["student_referrer_id"] else Decimal("0.00")
+        if referral_bonus and total<=referral_bonus:
+            raise HTTPException(422,"A student-referral project must be worth more than ₹500")
+        project=q(c,"""INSERT INTO projects(lead_id,submitted_by,title,category,team_size,team_members,total,
+                       student_referral_bonus,advance,converted_by)
+                       VALUES(:lead_id,:uid,:title,:category,:team_size,:team_members,:total,
+                              :student_referral_bonus,:advance,:converted_by)
+                       RETURNING id""",
+                  uid=u["id"],converted_by=lead["assigned_to"] or u["id"],
+                  student_referral_bonus=referral_bonus,**b.model_dump())[0]
         quarter=(total/Decimal(4)).quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
         milestone_amounts=[quarter,quarter,quarter,total-quarter*3]
+        remaining_bonus=referral_bonus
+        for index in range(len(milestone_amounts)-1,-1,-1):
+            applied=min(milestone_amounts[index],remaining_bonus)
+            milestone_amounts[index]-=applied
+            remaining_bonus-=applied
         for ordinal,(name,amount) in enumerate(zip(("Advance","Paperwork","50% Code","Final Demonstration"),milestone_amounts),1):
-            q(c,"INSERT INTO project_milestones(project_id,ordinal,name,amount) VALUES(:project,:ordinal,:name,:amount)",
-              project=project["id"],ordinal=ordinal,name=name,amount=amount)
-        audit(c,u,"project.submit",new=b.model_dump())
+            q(c,"""INSERT INTO project_milestones(project_id,ordinal,name,amount,status)
+                   VALUES(:project,:ordinal,:name,:amount,:status)""",
+              project=project["id"],ordinal=ordinal,name=name,amount=amount,
+              status="Waived" if amount==0 else "Due")
+        audit(c,u,"project.submit",new={**b.model_dump(),"student_referral_bonus":referral_bonus})
     return {"ok":True,"id":project["id"]}
 
 @app.get("/api/projects")
 def project_records(page:int=0,search:str="",u=Depends(user)):
     with db.connect() as c:
         rows=q(c,"""SELECT p.id,p.lead_id,l.name student,l.phone,l.college,p.title,p.category,p.team_size,p.team_members,
-                       p.total,p.advance,p.total-p.advance balance_after_advance,p.approval,p.project_status,p.github_url,
+                       p.total,p.student_referral_bonus referral_bonus,p.total-p.student_referral_bonus net_total,
+                       p.advance,paid.paid_total,greatest(p.total-p.student_referral_bonus-paid.paid_total,0) balance,
+                       p.approval,p.project_status,p.github_url,
                        p.submitted_by submitted_by_id,submitter.name submitted_by,p.converted_by converted_by_id,converter.name converted_by,
                        p.developer_id,developer.name developer,p.content_writer_id,writer.name content_writer,p.created_at
                        FROM projects p JOIN leads l ON l.id=p.lead_id
                        JOIN users submitter ON submitter.id=p.submitted_by
+                       LEFT JOIN LATERAL (SELECT coalesce(sum(y.amount),0) paid_total FROM payments y
+                                          WHERE y.project_id=p.id AND y.status='Verified') paid ON true
                        LEFT JOIN users converter ON converter.id=p.converted_by
                        LEFT JOIN users developer ON developer.id=p.developer_id
                        LEFT JOIN users writer ON writer.id=p.content_writer_id
@@ -1429,8 +1500,17 @@ def review(kind:Literal["projects","payments"],i:int,b:Review,u=Depends(boss)):
             if ok:
                 q(c,"UPDATE projects SET converted_by=coalesce(converted_by,submitted_by) WHERE id=:i",i=i)
                 q(c,"UPDATE leads SET status='Converted' WHERE id=:l",l=r[0]["lead_id"])
-                referral=q(c,"SELECT referred_by FROM leads WHERE id=:id FOR UPDATE",id=r[0]["lead_id"])[0]
-                if referral["referred_by"] is not None:
+                referral=q(c,"SELECT referred_by,student_referrer_id FROM leads WHERE id=:id FOR UPDATE",id=r[0]["lead_id"])[0]
+                if referral["student_referrer_id"] is not None:
+                    bonus=q(c,"""INSERT INTO student_referral_bonuses(referred_lead_id,project_id,referrer_lead_id,amount)
+                                  VALUES(:lead,:project,:referrer,:amount)
+                                  ON CONFLICT(referred_lead_id) DO NOTHING
+                                  RETURNING id,referred_lead_id,project_id,referrer_lead_id,amount""",
+                             lead=r[0]["lead_id"],project=i,referrer=referral["student_referrer_id"],
+                             amount=r[0]["student_referral_bonus"])
+                    if bonus:
+                        audit(c,u,"student_referral_bonus.awarded",new=bonus[0])
+                elif referral["referred_by"] is not None:
                     bonus=q(c,"""INSERT INTO referral_bonuses(lead_id,project_id,employee_id,amount)
                                   VALUES(:lead,:project,:employee,:amount)
                                   ON CONFLICT(lead_id) DO NOTHING RETURNING id,lead_id,project_id,employee_id,amount""",
@@ -1462,18 +1542,20 @@ def dashboard(start:dt.date,end:dt.date,u=Depends(user)):
          (SELECT count(DISTINCT lead_id) {calls}) unique_students,
          (SELECT count(DISTINCT lead_id) {calls} AND outcome='Interested') interested,
          (SELECT count(*) {proj}) converted,
-         (SELECT coalesce(sum(total),0) {proj}) revenue,
+         (SELECT coalesce(sum(total-student_referral_bonus),0) {proj}) revenue,
          (SELECT coalesce(sum(y.amount),0) FROM payments y JOIN projects p ON p.id=y.project_id WHERE p.submitted_by=u.id AND y.status='Verified' AND y.paid_on BETWEEN :a AND :b) verified_collected,
          round(100.0*(SELECT count(*) {calls})/nullif(u.daily_target*:days,0),1) call_target_pct
          FROM users u WHERE u.role='employee' AND u.active AND u.approval_status='approved' AND (cast(:s as int) IS NULL OR u.id=:s) ORDER BY converted DESC,attempted DESC""",**p)
         t=q(c,"""WITH totals AS (
          SELECT
           (SELECT count(*) FROM projects WHERE approval='Approved' AND (cast(:s as int) IS NULL OR submitted_by=:s)) converted_all_time,
-          (SELECT coalesce(sum(total),0) FROM projects WHERE approval='Approved' AND (cast(:s as int) IS NULL OR submitted_by=:s)) project_value_all_time,
+          (SELECT coalesce(sum(total),0) FROM projects WHERE approval='Approved' AND (cast(:s as int) IS NULL OR submitted_by=:s)) gross_project_value_all_time,
+          (SELECT coalesce(sum(student_referral_bonus),0) FROM projects WHERE approval='Approved' AND (cast(:s as int) IS NULL OR submitted_by=:s)) student_referral_credits_all_time,
+          (SELECT coalesce(sum(total-student_referral_bonus),0) FROM projects WHERE approval='Approved' AND (cast(:s as int) IS NULL OR submitted_by=:s)) project_value_all_time,
           (SELECT coalesce(sum(y.amount),0) FROM payments y JOIN projects p ON p.id=y.project_id WHERE y.status='Verified' AND p.approval='Approved' AND (cast(:s as int) IS NULL OR p.submitted_by=:s)) verified_collected_all_time,
           (SELECT count(*) FROM leads WHERE next_followup<=current_date AND status<>'Converted' AND (cast(:s as int) IS NULL OR assigned_to=:s)) followups_due
          )
-         SELECT *,project_value_all_time-verified_collected_all_time outstanding FROM totals""",s=p["s"])[0]
+         SELECT *,greatest(project_value_all_time-verified_collected_all_time,0) outstanding FROM totals""",s=p["s"])[0]
         notifications=[]
         if u["role"]=="management" and start==end and end==dt.date.today():
             notifications=[{"employee":r["employee"],"attempted":int(r["attempted"]),"required":int(r["daily_target"]),
@@ -1506,16 +1588,25 @@ def management_report(start:dt.date,end:dt.date,u=Depends(boss)):
     report=dashboard(start,end,u)
     with db.connect() as c:
         leads=q(c,"""SELECT l.id,l.name,l.phone,l.college,l.department,l.academic_year,l.interest,l.source,l.status,
-                    employee.name employee,referrer.name referral_by,l.created_at,l.last_contacted,l.next_followup
+                    employee.name employee,referrer.name referral_by,student_referrer.name student_referral_by,
+                    l.created_at,l.last_contacted,l.next_followup
                     FROM leads l LEFT JOIN users employee ON employee.id=l.assigned_to
                     LEFT JOIN users referrer ON referrer.id=l.referred_by
+                    LEFT JOIN leads student_referrer ON student_referrer.id=l.student_referrer_id
                     WHERE l.created_at::date BETWEEN :a AND :b ORDER BY l.id""",a=start,b=end)
         calls=q(c,"""SELECT c.id,l.name student,l.phone,u.name employee,c.called_at,c.source,c.outcome,
                     c.duration_sec,c.followup_date,c.verification,c.notes
                     FROM calls c JOIN leads l ON l.id=c.lead_id JOIN users u ON u.id=c.user_id
                     WHERE c.called_at::date BETWEEN :a AND :b ORDER BY c.called_at,c.id""",a=start,b=end)
         projects=q(c,"""SELECT p.id,l.name student,l.college,p.title,p.category,p.team_size,p.team_members,
-                       p.total,p.advance,p.total-p.advance balance,p.approval,p.project_status,p.github_url,
+                       p.total gross_total,p.student_referral_bonus referral_bonus,
+                       p.total-p.student_referral_bonus net_total,p.advance,
+                       coalesce((SELECT sum(y.amount) FROM payments y
+                                 WHERE y.project_id=p.id AND y.status='Verified'),0) paid_total,
+                       greatest(p.total-p.student_referral_bonus-coalesce(
+                         (SELECT sum(y.amount) FROM payments y
+                          WHERE y.project_id=p.id AND y.status='Verified'),0),0) balance,
+                       p.approval,p.project_status,p.github_url,
                        u.name submitted_by,converter.name converted_by,developer.name developer,writer.name content_writer,
                        p.created_at,p.reviewed_at
                        FROM projects p JOIN leads l ON l.id=p.lead_id JOIN users u ON u.id=p.submitted_by
@@ -1529,6 +1620,13 @@ def management_report(start:dt.date,end:dt.date,u=Depends(boss)):
                         JOIN leads l ON l.id=p.lead_id LEFT JOIN users developer ON developer.id=p.developer_id
                         WHERE p.created_at::date BETWEEN :a AND :b ORDER BY p.id,m.ordinal""",a=start,b=end)
         payments=q(c,"""SELECT y.id,y.project_id,l.name student,m.name milestone,y.paid_on,y.amount,y.mode,y.reference,
+                       p.total gross_total,p.student_referral_bonus referral_bonus,
+                       p.total-p.student_referral_bonus net_total,
+                       coalesce((SELECT sum(verified.amount) FROM payments verified
+                                 WHERE verified.project_id=p.id AND verified.status='Verified'),0) paid_total,
+                       greatest(p.total-p.student_referral_bonus-coalesce(
+                         (SELECT sum(verified.amount) FROM payments verified
+                          WHERE verified.project_id=p.id AND verified.status='Verified'),0),0) balance,
                        u.name submitted_by,y.status,y.remarks,(y.evidence_path IS NOT NULL) has_screenshot
                        FROM payments y JOIN projects p ON p.id=y.project_id LEFT JOIN project_milestones m ON m.id=y.milestone_id
                        JOIN leads l ON l.id=p.lead_id
@@ -1541,11 +1639,18 @@ def management_report(start:dt.date,end:dt.date,u=Depends(boss)):
                           employee.name employee,a.follow_up_date,a.created_at
                           FROM admissions a LEFT JOIN users employee ON employee.id=a.assigned_to
                           WHERE a.created_at::date BETWEEN :a AND :b ORDER BY a.school_name,a.student_name""",a=start,b=end)
-        referral_bonuses=q(c,"""SELECT b.id,b.awarded_at,employee.name employee,lead.name referred_student,
-                               lead.phone,project.title project,b.amount
+        referral_bonuses=q(c,"""SELECT b.id,'Employee' referrer_type,b.awarded_at,employee.name referrer,
+                               lead.name referred_student,lead.phone,project.title project,b.amount
                                FROM referral_bonuses b JOIN users employee ON employee.id=b.employee_id
                                JOIN leads lead ON lead.id=b.lead_id JOIN projects project ON project.id=b.project_id
-                               WHERE b.awarded_at::date BETWEEN :a AND :b ORDER BY b.awarded_at,b.id""",a=start,b=end)
+                               WHERE b.awarded_at::date BETWEEN :a AND :b
+                               UNION ALL
+                               SELECT b.id,'Student',b.awarded_at,referrer.name,lead.name,lead.phone,project.title,b.amount
+                               FROM student_referral_bonuses b JOIN leads referrer ON referrer.id=b.referrer_lead_id
+                               JOIN leads lead ON lead.id=b.referred_lead_id
+                               JOIN projects project ON project.id=b.project_id
+                               WHERE b.awarded_at::date BETWEEN :a AND :b
+                               ORDER BY awarded_at,id""",a=start,b=end)
     attendance=attendance_report_data(start,end)
     report["totals"]["referral_bonuses_awarded"]=sum(
         (row["amount"] for row in referral_bonuses),Decimal("0.00"))
@@ -1565,25 +1670,27 @@ def management_report(start:dt.date,end:dt.date,u=Depends(boss)):
                       "converted","revenue","verified_collected","call_target_pct"],report["rows"])
     add_report_sheet(workbook,"Leads",
                      ["id","name","phone","college","department","academic_year","interest","source",
-                      "status","employee","referral_by","created_at","last_contacted","next_followup"],leads)
+                      "status","employee","referral_by","student_referral_by","created_at","last_contacted","next_followup"],leads)
     add_report_sheet(workbook,"Calls",
                      ["id","student","phone","employee","called_at","source","outcome","duration_sec",
                       "followup_date","verification","notes"],calls)
     add_report_sheet(workbook,"Projects",
-                     ["id","student","college","title","category","team_size","team_members","total",
-                      "advance","balance","approval","project_status","converted_by","developer","content_writer",
+                     ["id","student","college","title","category","team_size","team_members","gross_total",
+                      "referral_bonus","net_total","advance","paid_total","balance","approval",
+                      "project_status","converted_by","developer","content_writer",
                       "github_url","submitted_by","created_at","reviewed_at"],projects)
     add_report_sheet(workbook,"Project Milestones",
                      ["project_id","project","ordinal","milestone","amount","status","student","developer"],milestones)
     add_report_sheet(workbook,"Payments",
                      ["id","project_id","student","milestone","paid_on","amount","mode","reference","submitted_by",
+                      "gross_total","referral_bonus","net_total","paid_total","balance",
                       "status","remarks","has_screenshot"],payments)
     add_report_sheet(workbook,"Admissions",
                      ["id","school_name","student_name","phone","city","preferred_college","assigned_college",
                       "stage","college_fee","fee_received","fee_balance","payment_status","employee",
                       "follow_up_date","created_at"],admissions)
     add_report_sheet(workbook,"Referral Bonuses",
-                     ["id","awarded_at","employee","referred_student","phone","project","amount"],referral_bonuses)
+                     ["id","referrer_type","awarded_at","referrer","referred_student","phone","project","amount"],referral_bonuses)
     add_report_sheet(workbook,"Attendance Summary",
                      ["employee","sessions","active_sessions","first_login","last_logout","elapsed_seconds",
                       "break_seconds","working_seconds"],attendance["employees"])

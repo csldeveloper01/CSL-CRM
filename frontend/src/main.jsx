@@ -209,11 +209,13 @@ function Records({kind,boss}){
     </div>
    </details>}
    {!boss&&kind==='leads'&&<section className="space-y-3 rounded border border-slate-200 bg-white p-4">
-    <div><h2 className="font-semibold">Refer a friend</h2><p className="text-sm text-slate-600">Add a referred student as your lead. Management reviews and tracks referral bonuses after project approval.</p></div>
+    <div><h2 className="font-semibold">Refer a friend</h2><p className="text-sm text-slate-600">Add a referred student as your lead. Enter the phone number of an already converted student with an approved project to give them the ₹500 student referral bonus.</p></div>
     <form onSubmit={submitReferral} className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
      <input name="name" placeholder="Friend's name" required/><input name="phone" placeholder="Phone number" required/>
      <input name="college" placeholder="College"/><input name="department" placeholder="Department"/>
-     <input name="email" type="email" placeholder="Email (optional)"/><button className="self-end">Add referral</button>
+     <input name="email" type="email" placeholder="Email (optional)"/>
+     <input name="student_referrer_phone" type="tel" placeholder="Converted student referrer's phone (optional)"/>
+     <button className="self-end">Add referral</button>
     </form>
    </section>}
    {boss&&kind==='leads'&&assignmentSummary&&<section className="space-y-3 rounded border border-slate-200 bg-white p-4">
@@ -256,7 +258,7 @@ function Records({kind,boss}){
    {boss&&kind==='payments'&&<h2 className="text-lg font-semibold">Employee payment submissions</h2>}
    {boss&&kind==='leads'&&<section className="space-y-2 rounded border border-slate-200 bg-white p-4">
     <h2 className="font-semibold">Referral bonus ledger · management only</h2>
-    <p className="text-sm text-slate-600">₹500 is awarded to the referring employee when the referred student's project is approved.</p>
+    <p className="text-sm text-slate-600">When an approved project comes from a student referral, ₹500 is deducted from the project value and awarded to the referring student. Employee referrals continue to award the employee.</p>
     {referralBonuses.length?<Table rows={referralBonuses}/>:<p className="text-sm text-slate-600">No approved referred projects have earned a bonus yet.</p>}
    </section>}
    <Table rows={rows} actions={actions||null} renderCell={kind==='payments'?(k,v,r)=>k==='has_screenshot'?(v?<button type="button" onClick={()=>openScreenshot(r.id)}>View screenshot</button>:'No screenshot'):v:
@@ -461,7 +463,11 @@ function Projects({boss}){
       <div>Converted by: {project.converted_by||'Not assigned'}</div>
       <div>Developer: {project.developer||'Not assigned'}</div>
       <div>Content writer: {project.content_writer||'Not assigned'}</div>
-      <div>Project value: ₹{project.total}</div>
+      <div>Gross project value: ₹{project.total}</div>
+      <div>Student referral bonus: ₹{project.referral_bonus}</div>
+      <div>Net project value: ₹{project.net_total}</div>
+      <div>Verified payments: ₹{project.paid_total}</div>
+      <div>Remaining balance: ₹{project.balance}</div>
      </div>
      {boss&&<div className="grid gap-2 rounded bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-4">
       {[
@@ -486,7 +492,8 @@ function Projects({boss}){
      </div>
      {(project.can_update||boss)&&<button type="button" onClick={()=>saveProgress(project)}>Save progress and GitHub link</button>}
      <section className="rounded bg-slate-50 p-3">
-      <h4 className="mb-2 text-sm font-semibold">Four equal payment milestones</h4>
+      <h4 className="mb-1 text-sm font-semibold">Four payment milestones</h4>
+      <p className="mb-2 text-xs text-slate-600">For student referrals, the ₹500 bonus reduces the final milestone first. Fully covered milestones are marked Waived.</p>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{project.payment_milestones.map(milestone=><div key={milestone.id} className="rounded border border-slate-200 bg-white p-2 text-sm">
        <div>{milestone.ordinal}. {milestone.name}</div><div>₹{milestone.amount}</div><div>{milestone.status}</div>
       </div>)}</div>
@@ -539,8 +546,8 @@ function Dashboard({boss}){
   const teamCalls=sum('attempted'),teamTarget=data.rows.reduce((total,row)=>total+Number(row.daily_target)*periodDays,0)
   const belowTarget=data.rows.filter(row=>Number(row.attempted)<Number(row.daily_target)*periodDays).length
   const cards=boss
-    ?[['Employees',data.rows.length],['Team calls',teamCalls],['Call target progress',`${teamTarget?Math.round(teamCalls/teamTarget*100):0}%`],['Below target',belowTarget],['Follow-ups due',t.followups_due],['Conversions',sum('converted')],['Approved project value (all time)','₹'+Number(t.project_value_all_time)],['Verified collected (all time)','₹'+Number(t.verified_collected_all_time)],['Outstanding balance','₹'+Number(t.outstanding)],['Project value (period)','₹'+sum('revenue')],['Verified collected (period)','₹'+sum('verified_collected')]]
-    :[['Calls',myCalls],['Answered',Number(myStats.answered||0)],['Unique students',Number(myStats.unique_students||0)],['Interested',Number(myStats.interested||0)],['Follow-ups due',t.followups_due],['Conversions',Number(myStats.converted||0)],['Project value','₹'+Number(myStats.revenue||0)],['Verified collected','₹'+Number(myStats.verified_collected||0)]]
+    ?[['Employees',data.rows.length],['Team calls',teamCalls],['Call target progress',`${teamTarget?Math.round(teamCalls/teamTarget*100):0}%`],['Below target',belowTarget],['Follow-ups due',t.followups_due],['Conversions',sum('converted')],['Gross approved project value (all time)','₹'+Number(t.gross_project_value_all_time)],['Student referral credits (all time)','₹'+Number(t.student_referral_credits_all_time)],['Net approved project value (all time)','₹'+Number(t.project_value_all_time)],['Verified collected (all time)','₹'+Number(t.verified_collected_all_time)],['Outstanding balance','₹'+Number(t.outstanding)],['Net project value (period)','₹'+sum('revenue')],['Verified collected (period)','₹'+sum('verified_collected')]]
+    :[['Calls',myCalls],['Answered',Number(myStats.answered||0)],['Unique students',Number(myStats.unique_students||0)],['Interested',Number(myStats.interested||0)],['Follow-ups due',t.followups_due],['Conversions',Number(myStats.converted||0)],['Net project value','₹'+Number(myStats.revenue||0)],['Verified collected','₹'+Number(myStats.verified_collected||0)]]
   return <div className="space-y-4">
    <header className="rounded-xl bg-[#0b1f44] p-5 text-white">
     <h2 className="text-2xl font-semibold">{boss?'Team overview':'My performance'}</h2>

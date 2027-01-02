@@ -3,23 +3,31 @@ CREATE TABLE users(id serial PRIMARY KEY,name text NOT NULL,username text UNIQUE
  active bool DEFAULT true,approval_status text NOT NULL DEFAULT 'approved' CHECK(approval_status IN('pending','approved','denied')),
  must_change_password bool NOT NULL DEFAULT false,created_at timestamptz DEFAULT now());
 CREATE TABLE leads(id serial PRIMARY KEY,name text NOT NULL,phone varchar(10) UNIQUE NOT NULL,email text,college text,department text,academic_year text,
- interest text,source text,assigned_to int REFERENCES users,referred_by int REFERENCES users,notes text,last_contacted timestamptz,next_followup date,created_at timestamptz DEFAULT now(),
+ interest text,source text,assigned_to int REFERENCES users,referred_by int REFERENCES users,
+ student_referrer_id int REFERENCES leads ON DELETE SET NULL,notes text,last_contacted timestamptz,next_followup date,created_at timestamptz DEFAULT now(),
  status text DEFAULT 'New' CHECK(status IN('New','Not Contacted','Contacted','Interested','Follow-up Required','Not Interested','Converted')));
 CREATE TABLE calls(id serial PRIMARY KEY,lead_id int NOT NULL REFERENCES leads,user_id int NOT NULL REFERENCES users,called_at timestamptz DEFAULT now(),
  source text CHECK(source IN('Office Phone','CSL SIM','Personal SIM Backup')),duration_sec int DEFAULT 0 CHECK(duration_sec>=0),followup_date date,notes text,
  verification text DEFAULT 'Self-Reported',outcome text CHECK(outcome IN('Answered','Not Answered','Busy','Switched Off','Call Back Requested','Interested','Not Interested')));
 CREATE TABLE projects(id serial PRIMARY KEY,lead_id int UNIQUE NOT NULL REFERENCES leads,submitted_by int NOT NULL REFERENCES users,title text NOT NULL,
- category text,team_size int CHECK(team_size>0),team_members text,total numeric(12,2) CHECK(total>0),advance numeric(12,2) CHECK(advance>=0 AND advance<=total),
+ category text,team_size int CHECK(team_size>0),team_members text,total numeric(12,2) CHECK(total>0),
+ student_referral_bonus numeric(12,2) NOT NULL DEFAULT 0 CHECK(student_referral_bonus>=0 AND student_referral_bonus<=total),
+ advance numeric(12,2) CHECK(advance>=0 AND advance<=total),
  converted_by int REFERENCES users,developer_id int REFERENCES users,content_writer_id int REFERENCES users,
  project_status text NOT NULL DEFAULT 'Converted' CHECK(project_status IN('Converted','Started','Content Writing','Development','Testing','Final Demonstration','Completed','On Hold')),
  github_url text,approval text DEFAULT 'Pending',reviewed_by int REFERENCES users,reviewed_at timestamptz,created_at timestamptz DEFAULT now());
 CREATE TABLE project_milestones(id serial PRIMARY KEY,project_id int NOT NULL REFERENCES projects ON DELETE CASCADE,
  ordinal int NOT NULL CHECK(ordinal BETWEEN 1 AND 4),name text NOT NULL,amount numeric(12,2) NOT NULL CHECK(amount>=0),
- status text NOT NULL DEFAULT 'Due' CHECK(status IN('Due','Submitted','Received')),UNIQUE(project_id,ordinal));
+ status text NOT NULL DEFAULT 'Due' CHECK(status IN('Due','Submitted','Received','Waived')),UNIQUE(project_id,ordinal));
 CREATE TABLE referral_bonuses(id serial PRIMARY KEY,lead_id int NOT NULL UNIQUE REFERENCES leads ON DELETE CASCADE,
  project_id int NOT NULL UNIQUE REFERENCES projects ON DELETE CASCADE,employee_id int NOT NULL REFERENCES users,
  amount numeric(12,2) NOT NULL CHECK(amount>0),awarded_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX referral_bonuses_employee_awarded_idx ON referral_bonuses(employee_id,awarded_at DESC);
+CREATE TABLE student_referral_bonuses(id serial PRIMARY KEY,referred_lead_id int NOT NULL UNIQUE REFERENCES leads ON DELETE CASCADE,
+ project_id int NOT NULL UNIQUE REFERENCES projects ON DELETE CASCADE,
+ referrer_lead_id int NOT NULL REFERENCES leads ON DELETE CASCADE,
+ amount numeric(12,2) NOT NULL CHECK(amount>0),awarded_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX student_referral_bonuses_referrer_awarded_idx ON student_referral_bonuses(referrer_lead_id,awarded_at DESC);
 CREATE TABLE payments(id serial PRIMARY KEY,project_id int NOT NULL REFERENCES projects,milestone_id int REFERENCES project_milestones,
  paid_on date NOT NULL,amount numeric(12,2) CHECK(amount>0),
  mode text,reference text,submitted_by int REFERENCES users,status text DEFAULT 'Pending',verified_by int REFERENCES users,remarks text,evidence_path text);
