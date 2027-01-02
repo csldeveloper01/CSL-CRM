@@ -740,10 +740,10 @@ def import_employee_leads(file:UploadFile,u=Depends(boss)):
     header=next(sheet.iter_rows(min_row=1,max_row=1,values_only=True),None)
     if not header:
         workbook.close()
-        raise HTTPException(422,"Workbook must have a header row for name, phone/number, and college")
+        raise HTTPException(422,"Workbook must have a header row for name and phone/number")
     aliases={
-        "name":{"name","studentname"},
-        "phone":{"phone","number","phonenumber","mobilenumber"},
+        "name":{"name","studentname","studentsname","studentfullname","fullname","leadname"},
+        "phone":{"phone","number","phonenumber","mobilenumber","mobile","contact","contactnumber"},
         "email":{"email","emailid","mail","mailid","emailaddress"},
         "college":{"college","collegename"},
         "department":{"department","dept","dep"},
@@ -754,34 +754,47 @@ def import_employee_leads(file:UploadFile,u=Depends(boss)):
         for field,names in aliases.items():
             if normalized in names and field not in columns:
                 columns[field]=index
-    missing=[field for field in aliases if field not in columns]
+    missing=[field for field in ("name","phone") if field not in columns]
     if missing:
         workbook.close()
-        raise HTTPException(422,"Workbook needs columns: name, phone/number, and college")
+        raise HTTPException(422,"Workbook needs columns for name and phone/number")
     added=skipped=processed=0
     distribution={}
+    issues=[]
     with db.begin() as c:
         employees=q(c,"SELECT u.id,u.name,count(l.id)::int assigned FROM users u LEFT JOIN leads l ON l.assigned_to=u.id WHERE u.role='employee' AND u.active AND u.approval_status='approved' GROUP BY u.id,u.name ORDER BY u.id")
         if not employees:
             workbook.close()
             raise HTTPException(409,"Create or activate an employee account before importing leads")
         start=min(range(len(employees)),key=lambda i:(employees[i]["assigned"],employees[i]["id"]))
-        for row in sheet.iter_rows(min_row=2,values_only=True):
+        for row_number,row in enumerate(sheet.iter_rows(min_row=2,values_only=True),start=2):
             values={field:(row[index] if index<len(row) else None) for field,index in columns.items()}
-            if not any(value is not None and str(value).strip() for value in values):
+            if not any(value is not None and str(value).strip() for value in values.values()):
                 continue
             processed+=1
             if processed>20000:
                 workbook.close()
                 raise HTTPException(413,"Excel workbook can contain at most 20,000 non-empty data rows")
             name,raw_phone,college=(values.get(field) for field in ("name","phone","college"))
+            normalized_name=str(name or "").strip()
             try:
                 normalized_phone=phone(raw_phone)
             except HTTPException:
                 skipped+=1
+                issues.append({
+                    "row":row_number,
+                    "name":normalized_name or "NIL",
+                    "phone":"NIL",
+                    "source_phone":str(raw_phone or "").strip(),
+                    "issue":"Missing phone number" if raw_phone is None or not str(raw_phone).strip() else "Invalid phone number",
+                })
+                continue
+            if not normalized_name:
+                skipped+=1
+                issues.append({"row":row_number,"name":"NIL","phone":normalized_phone,"source_phone":"","issue":"Missing name"})
                 continue
             details={
-                "name":str(name or "").strip(),
+                "name":normalized_name,
                 "phone":normalized_phone,
                 "email":str(values.get("email") or "").strip(),
                 "college":str(college or "").strip(),
@@ -792,15 +805,23 @@ def import_employee_leads(file:UploadFile,u=Depends(boss)):
                 "notes":"",
                 "assigned_to":employees[(start+added)%len(employees)]["id"],
             }
-            if details["name"] and q(c,INS+" ON CONFLICT(phone) DO NOTHING RETURNING id",**details):
+            inserted=q(c,INS+" ON CONFLICT(phone) DO NOTHING RETURNING id",**details)
+            if inserted:
                 employee=employees[(start+added)%len(employees)]
                 distribution[employee["name"]]=distribution.get(employee["name"],0)+1
                 added+=1
             else:
                 skipped+=1
+                issues.append({
+                    "row":row_number,
+                    "name":normalized_name,
+                    "phone":normalized_phone,
+                    "source_phone":str(raw_phone or "").strip(),
+                    "issue":"Duplicate phone number",
+                })
         audit(c,u,"lead.import.xlsx",new={"added":added,"skipped":skipped,"distribution":distribution})
     workbook.close()
-    return {"added":added,"skipped":skipped,"distribution":distribution}
+    return {"added":added,"skipped":skipped,"distribution":distribution,"issues":issues}
 class Assign(BaseModel): assigned_to:int
 @app.patch("/api/leads/{i}")
 def assign(i:int,b:Assign,u=Depends(boss)):

@@ -68,7 +68,7 @@ function PasswordField({name,placeholder,minLength}){
 }
 
 function Records({kind,boss}){
-  const [rows,setRows]=useState([]),[paymentLedger,setPaymentLedger]=useState([]),[referralBonuses,setReferralBonuses]=useState([]),[leadEdits,setLeadEdits]=useState({}),[conversionLead,setConversionLead]=useState(null),[page,setPage]=useState(0),[search,setSearch]=useState(''),[msg,setMsg]=useState(''),[assignmentSummary,setAssignmentSummary]=useState(null),[leadEmployeeFilter,setLeadEmployeeFilter]=useState(''),[distributing,setDistributing]=useState(false),[screenshot,setScreenshot]=useState(''),[paymentProjects,setPaymentProjects]=useState([]),[paymentMilestones,setPaymentMilestones]=useState([]),[selectedMilestone,setSelectedMilestone]=useState(null)
+  const [rows,setRows]=useState([]),[paymentLedger,setPaymentLedger]=useState([]),[referralBonuses,setReferralBonuses]=useState([]),[leadEdits,setLeadEdits]=useState({}),[conversionLead,setConversionLead]=useState(null),[page,setPage]=useState(0),[search,setSearch]=useState(''),[msg,setMsg]=useState(''),[importIssues,setImportIssues]=useState([]),[assignmentSummary,setAssignmentSummary]=useState(null),[leadEmployeeFilter,setLeadEmployeeFilter]=useState(''),[distributing,setDistributing]=useState(false),[screenshot,setScreenshot]=useState(''),[paymentProjects,setPaymentProjects]=useState([]),[paymentMilestones,setPaymentMilestones]=useState([]),[selectedMilestone,setSelectedMilestone]=useState(null)
   const users=useEmployees(boss,setMsg)
   const employeeFilter=boss&&kind==='leads'&&leadEmployeeFilter?`&assigned_to=${leadEmployeeFilter}`:''
   const load=(preserveEdits=false)=>api(`list/${kind}?page=${page}&search=${encodeURIComponent(search)}${employeeFilter}`).then(result=>{
@@ -112,7 +112,7 @@ function Records({kind,boss}){
    }
   },[boss,kind])
   useEffect(()=>{if(kind==='payments'&&!boss)api('projects').then(setPaymentProjects).catch(e=>setMsg(e.message))},[kind,boss])
-  const run=async f=>{try{const d=await f();setMsg(d.added!==undefined?`Added ${d.added}, skipped ${d.skipped}${d.distribution?' · '+Object.entries(d.distribution).map(([name,count])=>`${name}: ${count}`).join(', '):''}`:'Saved');load();if(boss&&kind==='payments')loadPaymentLedger();if(boss&&kind==='leads')loadAssignmentSummary()}catch(e){setMsg(e.message)}}
+  const run=async f=>{try{const d=await f();setImportIssues(d.issues||[]);setMsg(d.added!==undefined?`Added ${d.added}, skipped ${d.skipped}${d.distribution?' · '+Object.entries(d.distribution).map(([name,count])=>`${name}: ${count}`).join(', '):''}`:'Saved');load();if(boss&&kind==='payments')loadPaymentLedger();if(boss&&kind==='leads')loadAssignmentSummary()}catch(e){setMsg(e.message)}}
   const submit=e=>{e.preventDefault();const form=e.target;const d=kind==='payments'?new FormData(form):Object.fromEntries([...new FormData(form)].filter(([,v])=>v!==''));run(async()=>{const r=await api(kind,d);form.reset();setPaymentMilestones([]);setSelectedMilestone(null);return r})}
   const chooseProject=async projectId=>{
     setPaymentMilestones([]);setSelectedMilestone(null)
@@ -179,10 +179,21 @@ function Records({kind,boss}){
     }</label>)}
     <button className="self-end">{title}</button></form>}
    {boss&&kind!=='leads'&&<p className="rounded border border-slate-200 bg-white p-3 text-sm text-slate-600">Management view only. Employees submit {kind}; use this list to monitor activity{kind==='projects'||kind==='payments'?', review, and approve or reject pending items':''}.</p>}
-   {boss&&kind==='leads'&&<label className="block text-sm">Import Excel and distribute leads equally to active employees (required: name, phone/number, college; optional: email/mail ID, department)
-    <input type="file" accept=".xlsx" onChange={e=>{const file=e.target.files[0];if(file){const form=new FormData();form.append('file',file);run(()=>api('leads/import-xlsx',form))}e.target.value=''}}/>
-    <span className="text-xs text-slate-500">The uploader must be management. Duplicate or invalid phone numbers are skipped; management can reassign leads below.</span>
+   {boss&&kind==='leads'&&<label className="block text-sm">Import Excel and distribute leads equally to active employees (required: name, phone/number; optional: college, email/mail ID, department)
+    <input type="file" accept=".xlsx" onChange={e=>{const file=e.target.files[0];if(file){setImportIssues([]);const form=new FormData();form.append('file',file);run(()=>api('leads/import-xlsx',form))}e.target.value=''}}/>
+    <span className="text-xs text-slate-500">The uploader must be management. Duplicate phone numbers are skipped. Rows missing a name or valid phone are not imported and are reported with NIL values.</span>
    </label>}
+   {boss&&kind==='leads'&&importIssues.length>0&&<details className="rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+    <summary className="cursor-pointer font-medium">Import rows not added ({importIssues.length})</summary>
+    <div className="mt-2 overflow-x-auto">
+     <table className="w-full text-left">
+      <thead><tr><th className="p-1">Excel row</th><th className="p-1">Name</th><th className="p-1">Phone</th><th className="p-1">Issue</th></tr></thead>
+      <tbody>{importIssues.map((issue,index)=><tr key={`${issue.row}-${index}`} className="border-t border-amber-200">
+       <td className="p-1">{issue.row}</td><td className="p-1">{issue.name}</td><td className="p-1">{issue.phone}</td><td className="p-1">{issue.issue}{issue.source_phone?` (${issue.source_phone})`:''}</td>
+      </tr>)}</tbody>
+     </table>
+    </div>
+   </details>}
    {!boss&&kind==='leads'&&<section className="space-y-3 rounded border border-slate-200 bg-white p-4">
     <div><h2 className="font-semibold">Refer a friend</h2><p className="text-sm text-slate-600">Add a referred student as your lead. Management reviews and tracks referral bonuses after project approval.</p></div>
     <form onSubmit={submitReferral} className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
